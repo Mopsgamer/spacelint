@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Command-line version flag to display the current `spacelint` version.
+
+### Changed
+
+- Performance optimizations for faster file processing and reduced runtime overhead.
+
 ## [0.2.1] - 2026-11-07
 
 ### Added

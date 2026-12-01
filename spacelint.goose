@@ -16,10 +16,23 @@ fn process_buffer(
     out_fixed: u8[>..]&,
     out_diags: Diagnostic[>..]&
 ) -> bool {
+    if cfg.rules_cfg.overrides.len == 0 {
+        return process_buffer_with_rules(text, file_path, cfg, cfg.rules_cfg, out_fixed, out_diags);
+    }
+    let active_rules = get_rules_for_file(cfg.rules_cfg, file_path);
+    return process_buffer_with_rules(text, file_path, cfg, active_rules, out_fixed, out_diags);
+}
+
+fn process_buffer_with_rules(
+    text: const u8[:],
+    file_path: const u8[:],
+    cfg: Config&,
+    active_rules: const RulesConfig&,
+    out_fixed: u8[>..]&,
+    out_diags: Diagnostic[>..]&
+) -> bool {
     let language = detect_lang(file_path);
     let file_ext = get_extension(file_path);
-
-    let active_rules = get_rules_for_file(cfg.rules_cfg, file_path);
 
     // Determine target indentation for this file
     var target_indent_spaces = false;
@@ -515,7 +528,7 @@ fn collect_dir(dir_path: const u8[:], out: PathBuf[>..]&) {
 
     var dir_queue: PathBuf[>..] = [];
     var initial_dir = PathBuf { bytes: [] };
-    for b in dir_path { initial_dir.bytes.push(b); }
+    initial_dir.bytes.append(dir_path);
     dir_queue.push(initial_dir);
 
     var q_idx = 0;
@@ -540,11 +553,11 @@ fn collect_dir(dir_path: const u8[:], out: PathBuf[>..]&) {
                     let entry_name = dir_entries[start..p];
                     if entry_name != ".git" {
                         var full_path = PathBuf { bytes: [] };
-                        for b in cur_dir { full_path.bytes.push(b); }
+                        full_path.bytes.append(cur_dir);
                         if full_path.bytes.len > 0 && full_path.bytes[full_path.bytes.len - 1] != '/' && full_path.bytes[full_path.bytes.len - 1] != '\\' {
                             full_path.bytes.push('/');
                         }
-                        for b in entry_name { full_path.bytes.push(b); }
+                        full_path.bytes.append(entry_name);
 
                         if is_dir(full_path.bytes) {
                             dir_queue.push(full_path);
@@ -809,21 +822,19 @@ fn main() {
     for target in cfg.files {
         if is_dir(target) {
             collect_dir(target, files_to_lint);
-        } else {
+        } else if !is_git_path(target) {
             var owned_target = PathBuf { bytes: [] };
-            for b in target { owned_target.bytes.push(b); }
+            owned_target.bytes.append(target);
             files_to_lint.push(owned_target);
         }
     }
 
     // If 'files' subcommand was passed: print the list of files that will be linted, then exit
     if cfg.cmd == SubCommand.Files {
+        var file_bytes: u8[>..] = [];
         for entry in files_to_lint {
             let file_name = entry.bytes;
-            if is_git_path(file_name) {
-                continue;
-            }
-            var file_bytes: u8[>..] = [];
+            file_bytes.clear();
             if read_file(file_name, file_bytes) {
                 if !is_binary(file_bytes) {
                     write_stdout(file_name);
@@ -835,13 +846,21 @@ fn main() {
     }
 
     // Process file list
+    let all_base_rules_off = cfg.rules_cfg.overrides.len == 0 &&
+        cfg.rules_cfg.trailing_spaces_sev == RuleSeverity.Off &&
+        cfg.rules_cfg.carriage_return_sev == RuleSeverity.Off &&
+        cfg.rules_cfg.mixed_spaces_tabs_sev == RuleSeverity.Off &&
+        cfg.rules_cfg.indent_sev == RuleSeverity.Off;
+    if all_base_rules_off {
+        return;
+    }
+
+    var file_bytes: u8[>..] = [];
+    var fixed_buf: u8[>..] = [];
+    var diags: Diagnostic[>..] = [];
     for entry in files_to_lint {
         let file_name = entry.bytes;
-        if is_git_path(file_name) {
-            continue;
-        }
-
-        var file_bytes: u8[>..] = [];
+        file_bytes.clear();
         if !read_file(file_name, file_bytes) {
             write_stderr("Error: cannot read file ");
             write_stderr(file_name);
@@ -855,8 +874,8 @@ fn main() {
         }
 
         files_processed++;
-        var fixed_buf: u8[>..] = [];
-        var diags: Diagnostic[>..] = [];
+        fixed_buf.clear();
+        diags.clear();
 
         let buf_start = clock_ns();
         let modified = process_buffer(file_bytes, file_name, cfg, fixed_buf, diags);
