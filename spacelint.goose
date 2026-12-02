@@ -12,92 +12,53 @@ import src.formatter;
 fn process_buffer(
     text: const u8[:],
     file_path: const u8[:],
-    cfg: Config&,
+    fix: bool,
+    rules: const FileRules&,
     out_fixed: u8[>..]&,
     out_diags: Diagnostic[>..]&
 ) -> bool {
-    if cfg.rules_cfg.overrides.len == 0 {
-        return process_buffer_with_rules(text, file_path, cfg, cfg.rules_cfg, out_fixed, out_diags);
-    }
-    let active_rules = get_rules_for_file(cfg.rules_cfg, file_path);
-    return process_buffer_with_rules(text, file_path, cfg, active_rules, out_fixed, out_diags);
+    return process_buffer_with_rules(text, file_path, fix, rules, out_fixed, out_diags);
 }
 
 fn process_buffer_with_rules(
     text: const u8[:],
     file_path: const u8[:],
-    cfg: Config&,
-    active_rules: const RulesConfig&,
+    fix: bool,
+    rules: const FileRules&,
     out_fixed: u8[>..]&,
     out_diags: Diagnostic[>..]&
 ) -> bool {
     let language = detect_lang(file_path);
-    let file_ext = get_extension(file_path);
 
-    // Determine target indentation for this file
+    // Determine target indentation for this file. The extension/global choice
+    // was already resolved in main, so workers only see flat rule values.
     var target_indent_spaces = false;
     var indent_step: i32 = 4;
-    var indent_disabled = (active_rules.indent_sev == RuleSeverity.Off);
+    var indent_disabled = (rules.indent_sev == RuleSeverity.Off);
 
-    // First check for extension-specific matches
-    var matched_rule = false;
-    for rule in active_rules.indent_exts {
-        if file_ext == rule.ext {
-            match rule.kind {
-                Tabs => {
-                    target_indent_spaces = false;
-                    indent_step = 4;
-                    indent_disabled = false;
-                    matched_rule = true;
-                    break;
-                },
-                Spaces s => {
-                    target_indent_spaces = true;
-                    indent_step = s.n;
-                    indent_disabled = false;
-                    matched_rule = true;
-                    break;
-                },
-                Auto => {
-                    let sp, st = autodetect_spaces(text);
-                    target_indent_spaces = sp;
-                    indent_step = st;
-                    indent_disabled = false;
-                    matched_rule = true;
-                    break;
-                },
-                Off => {
-                    indent_disabled = true;
-                    matched_rule = true;
-                    break;
-                }
-            }
+    match rules.indent_kind {
+        Tabs => {
+            target_indent_spaces = false;
+            indent_step = 4;
+            indent_disabled = false;
+        },
+        Spaces s => {
+            target_indent_spaces = true;
+            indent_step = s.n;
+            indent_disabled = false;
+        },
+        Auto => {
+            let sp, st = autodetect_spaces(text);
+            target_indent_spaces = sp;
+            indent_step = st;
+            indent_disabled = false;
+        },
+        Off => {
+            indent_disabled = true;
         }
     }
 
-    // If no extension-specific match, check for global defaults
-    if !matched_rule {
-        match active_rules.indent_global {
-            Tabs => {
-                target_indent_spaces = false;
-                indent_step = 4;
-            },
-            Spaces s => {
-                target_indent_spaces = true;
-                indent_step = s.n;
-            },
-            Auto => {
-                let sp, st = autodetect_spaces(text);
-                target_indent_spaces = sp;
-                indent_step = st;
-            },
-            Off => {
-                indent_disabled = true;
-            }
-        }
-    }
-
-    if active_rules.indent_sev == RuleSeverity.Off {
+    if rules.indent_sev == RuleSeverity.Off {
         indent_disabled = true;
     }
 
@@ -356,7 +317,7 @@ fn process_buffer_with_rules(
         if !line_is_in_multiline_str {
             if trailing_len > 0 {
                 let is_cr_only = has_cr && content_len == raw_line.len - 1 && raw_line[raw_line.len - 1] == '\r';
-                let rule_sev = if is_cr_only { active_rules.carriage_return_sev } else { active_rules.trailing_spaces_sev };
+                let rule_sev = if is_cr_only { rules.carriage_return_sev } else { rules.trailing_spaces_sev };
 
                 if rule_sev != RuleSeverity.Off {
                     let d = Diagnostic {
@@ -398,17 +359,17 @@ fn process_buffer_with_rules(
 
         // Check indentation mismatch if not inside multiline string and not an empty line
         if !line_is_in_multiline_str && !is_empty_line {
-            if is_mixed && !is_jsdoc_star_line && active_rules.mixed_spaces_tabs_sev != RuleSeverity.Off {
+            if is_mixed && !is_jsdoc_star_line && rules.mixed_spaces_tabs_sev != RuleSeverity.Off {
                 let d = Diagnostic {
                     line: line_num,
                     col: 1,
                     end_col: (lead_idx + 1) as! i32,
                     rule: "no-mixed-spaces-and-tabs",
                     message: "Mixed spaces and tabs found in indentation",
-                    severity: active_rules.mixed_spaces_tabs_sev
+                    severity: rules.mixed_spaces_tabs_sev
                 };
                 out_diags.push(d);
-            } else if !indent_disabled && active_rules.indent_sev != RuleSeverity.Off {
+            } else if !indent_disabled && rules.indent_sev != RuleSeverity.Off {
                 if target_indent_spaces && leading_tabs > 0 {
                     let d = Diagnostic {
                         line: line_num,
@@ -416,7 +377,7 @@ fn process_buffer_with_rules(
                         end_col: (lead_idx + 1) as! i32,
                         rule: "indent",
                         message: "Expected space indentation but found tabs",
-                        severity: active_rules.indent_sev
+                        severity: rules.indent_sev
                     };
                     out_diags.push(d);
                 } else if !target_indent_spaces && leading_spaces > 0 && !is_jsdoc_star_line {
@@ -426,7 +387,7 @@ fn process_buffer_with_rules(
                         end_col: (lead_idx + 1) as! i32,
                         rule: "indent",
                         message: "Expected tab indentation but found spaces",
-                        severity: active_rules.indent_sev
+                        severity: rules.indent_sev
                     };
                     out_diags.push(d);
                 }
@@ -434,14 +395,14 @@ fn process_buffer_with_rules(
         }
 
         // 4. Construct fixed line
-        if cfg.fix {
+        if fix {
             if is_empty_line {
                 if raw_line.len > 0 {
                     was_modified = true;
                 }
             } else if line_is_in_multiline_str {
                 // Preserve multiline strings verbatim, only strip \r at end if carriage-return rule not off
-                if has_cr && raw_line[raw_line.len - 1] == '\r' && active_rules.carriage_return_sev != RuleSeverity.Off {
+                if has_cr && raw_line[raw_line.len - 1] == '\r' && rules.carriage_return_sev != RuleSeverity.Off {
                     out_fixed.append(raw_line[0..raw_line.len - 1]);
                     was_modified = true;
                 } else {
@@ -449,7 +410,7 @@ fn process_buffer_with_rules(
                 }
             } else {
                 let rest_of_line = trimmed_line[lead_idx..];
-                if indent_disabled || active_rules.indent_sev == RuleSeverity.Off {
+                if indent_disabled || rules.indent_sev == RuleSeverity.Off {
                     out_fixed.append(trimmed_line);
                 } else {
                     // Indentation conversion
@@ -488,6 +449,159 @@ fn process_buffer_with_rules(
     }
 
     return was_modified;
+}
+
+// Formats every diagnostic for one file into `out`. The same formatter is used
+// by the single-threaded path and by worker threads, so output is identical.
+fn format_file_diagnostics(
+    out: u8[>..]&,
+    file_name: const u8[:],
+    file_bytes: const u8[:],
+    diags: Diagnostic[>..]&,
+    fmt: FormatOption
+) -> i32, i32 {
+    var warnings: i32 = 0;
+    var errors: i32 = 0;
+    if diags.len == 0 {
+        return warnings, errors;
+    }
+
+    match fmt {
+        Agent => {
+            for d in diags {
+                match d.severity {
+                    Error => { errors++; },
+                    _ => { warnings++; }
+                }
+                format_diagnostic_agent(out, file_name, d.line, d.col, d.rule, d.message, d.severity);
+            }
+        },
+        Stylish => {
+            var max_line_col_len: i32 = 0;
+            var max_msg_len: i32 = 0;
+            for d in diags {
+                match d.severity {
+                    Error => { errors++; },
+                    _ => { warnings++; }
+                }
+                let lc_len = get_num_digits(d.line) + 1 + get_num_digits(d.col);
+                if lc_len > max_line_col_len { max_line_col_len = lc_len; }
+                if (d.message.len as! i32) > max_msg_len { max_msg_len = d.message.len as! i32; }
+            }
+            format_stylish_file_header(out, file_name);
+            for d in diags {
+                format_stylish_diagnostic(out, d.line, d.col, max_line_col_len, d.rule, d.message, max_msg_len, d.severity);
+            }
+        },
+        Default => {
+            // Precompute line offsets in single pass: O(file_len)
+            var line_starts: i32[>..] = [];
+            line_starts.push(0);
+            var p = 0;
+            while p < file_bytes.len {
+                if file_bytes[p] == '\n' {
+                    line_starts.push((p + 1) as! i32);
+                }
+                p++;
+            }
+
+            for d in diags {
+                match d.severity {
+                    Error => { errors++; },
+                    _ => { warnings++; }
+                }
+                let l_idx = d.line - 1;
+                var line_cnt: u8[>..] = [];
+                if l_idx >= 0 && l_idx < line_starts.len {
+                    let ls = line_starts[l_idx];
+                    var le = ls;
+                    while le < file_bytes.len && file_bytes[le] != '\n' && file_bytes[le] != '\r' {
+                        le++;
+                    }
+                    if le > ls {
+                        line_cnt.append(file_bytes[ls..le]);
+                    }
+                }
+
+                format_diagnostic(out, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
+            }
+        }
+    }
+
+    return warnings, errors;
+}
+
+// A unit of work for a lint worker. The path is copied into the queue message;
+// the compact resolved rules ride along with it.
+struct LintJob {
+    idx: i32, // -1 asks the worker to exit
+    path: u8[],
+    rules: FileRules
+}
+
+// A worker's completed file. `status` is 0 for linted, 1 for a read error and
+// 2 for a skipped binary file. `output` is already formatted for stdout.
+struct LintResult {
+    idx: i32,
+    status: i32,
+    modified: bool,
+    warnings: i32,
+    errors: i32,
+    elapsed_ns: i64,
+    output: u8[]
+}
+
+thread_fn lint_worker(fix: bool, fmt: FormatOption) {
+    var file_bytes: u8[>..] = [];
+    var fixed_buf: u8[>..] = [];
+    var diags: Diagnostic[>..] = [];
+
+    loop {
+        let job = qget<LintJob>();
+        guard job.idx >= 0 else { break; }
+
+        file_bytes.clear();
+        if !read_file(job.path, file_bytes) {
+            qput(LintResult {
+                idx: job.idx, status: 1, modified: false,
+                warnings: 0, errors: 0, elapsed_ns: 0, output: []
+            });
+            continue;
+        }
+
+        if is_binary(file_bytes) {
+            qput(LintResult {
+                idx: job.idx, status: 2, modified: false,
+                warnings: 0, errors: 0, elapsed_ns: 0, output: []
+            });
+            continue;
+        }
+
+        fixed_buf.clear();
+        diags.clear();
+
+        let buf_start = clock_ns();
+        let modified = process_buffer(file_bytes, job.path, fix, job.rules, fixed_buf, diags);
+        let elapsed = clock_ns() - buf_start;
+
+        if fix {
+            if modified {
+                write_file(job.path, fixed_buf);
+            }
+            qput(LintResult {
+                idx: job.idx, status: 0, modified: modified,
+                warnings: 0, errors: 0, elapsed_ns: elapsed, output: []
+            });
+        } else {
+            var out: u8[>..] = [];
+            let warnings, errors = format_file_diagnostics(out, job.path, file_bytes, diags, fmt);
+            qput(LintResult {
+                idx: job.idx, status: 0, modified: modified,
+                warnings: warnings, errors: errors, elapsed_ns: elapsed,
+                output: copy(out)
+            });
+        }
+    }
 }
 
 fn is_binary(buf: const u8[:]) -> bool {
@@ -734,7 +848,8 @@ fn main() {
         var diags: Diagnostic[>..] = [];
 
         let buf_start = clock_ns();
-        process_buffer(input_bytes, "<stdin>", cfg, fixed_buf, diags);
+        let stdin_rules = resolve_file_rules(cfg.rules_cfg, "<stdin>");
+        process_buffer(input_bytes, "<stdin>", cfg.fix, stdin_rules, fixed_buf, diags);
         let buf_elapsed = clock_ns() - buf_start;
 
         if cfg.cmd == SubCommand.Timings {
@@ -855,196 +970,221 @@ fn main() {
         return;
     }
 
-    var file_bytes: u8[>..] = [];
-    var fixed_buf: u8[>..] = [];
-    var diags: Diagnostic[>..] = [];
-    for entry in files_to_lint {
-        let file_name = entry.bytes;
-        file_bytes.clear();
-        if !read_file(file_name, file_bytes) {
-            write_stderr("Error: cannot read file ");
-            write_stderr(file_name);
-            write_stderr("\n");
-            total_errors++;
-            continue;
+    // Threads pay off only once there is enough work to amortize spawning.
+    let n_files = files_to_lint.len;
+    let use_threads = !cfg.interactive && n_files >= 32 && hardware_threads() > 1;
+
+    if use_threads {
+        let requested_workers = min(hardware_threads(), n_files);
+        let n_workers = if requested_workers < 1 { 1 } else { requested_workers };
+
+        // Every job carries its own path and resolved rules: workers share no
+        // memory with main and receive compact flat values only.
+        for i in n_files {
+            let file_rules = resolve_file_rules(cfg.rules_cfg, files_to_lint[i].bytes);
+            qput(LintJob { idx: i as! i32, path: copy(files_to_lint[i].bytes), rules: file_rules });
+        }
+        for i in n_workers {
+            qput(LintJob { idx: -1, path: [], rules: default<FileRules>() });
         }
 
-        if is_binary(file_bytes) {
-            continue;
+        var ids: i64[>..] = [];
+        for i in n_workers {
+            ids.push(thread_spawn(lint_worker, cfg.fix, cfg.format));
         }
 
-        files_processed++;
-        fixed_buf.clear();
-        diags.clear();
+        // Results arrive in completion order; index them by file position so
+        // the replay below keeps stdout and stderr deterministic.
+        var order: i64[>..] = [];
+        order.resize(n_files, -1);
+        var lengths: i64[>..] = [];
+        lengths.resize(n_files, 0);
+        var statuses: i32[>..] = [];
+        statuses.resize(n_files, 2);
+        var warnings_by_file: i32[>..] = [];
+        warnings_by_file.resize(n_files, 0);
+        var errors_by_file: i32[>..] = [];
+        errors_by_file.resize(n_files, 0);
+        var elapsed_by_file: i64[>..] = [];
+        elapsed_by_file.resize(n_files, 0);
 
-        let buf_start = clock_ns();
-        let modified = process_buffer(file_bytes, file_name, cfg, fixed_buf, diags);
-        let buf_elapsed = clock_ns() - buf_start;
-
-        if cfg.cmd == SubCommand.Timings {
-            let part = buf_elapsed / 4;
-            timing_no_trailing_spaces_ns += part;
-            timing_no_carriage_return_ns += part;
-            timing_no_mixed_spaces_tabs_ns += part;
-            timing_indent_ns += (buf_elapsed - part * 3);
-            calls_no_trailing_spaces++;
-            calls_no_carriage_return++;
-            calls_no_mixed_spaces_tabs++;
-            calls_indent++;
+        var outputs: u8[>..] = [];
+        for done in n_files {
+            let r = qget<LintResult>();
+            let idx = r.idx as! i64;
+            order[idx] = outputs.len;
+            lengths[idx] = r.output.len;
+            statuses[idx] = r.status;
+            warnings_by_file[idx] = r.warnings;
+            errors_by_file[idx] = r.errors;
+            elapsed_by_file[idx] = r.elapsed_ns;
+            outputs.append(r.output);
+        }
+        for id in ids {
+            thread_wait(id);
         }
 
-        if cfg.fix {
-            if modified {
-                write_file(file_name, fixed_buf);
+        for idx in n_files {
+            let status = statuses[idx];
+            if status == 1 {
+                write_stderr("Error: cannot read file ");
+                write_stderr(files_to_lint[idx].bytes);
+                write_stderr("\n");
+                total_errors++;
+                continue;
             }
-        } else if cfg.interactive {
-            if diags.len > 0 {
-                var line_starts: i32[>..] = [];
-                line_starts.push(0);
-                var p = 0;
-                while p < file_bytes.len {
-                    if file_bytes[p] == '\n' {
-                        line_starts.push((p + 1) as! i32);
-                    }
-                    p++;
+            if status == 2 {
+                continue;
+            }
+
+            files_processed++;
+
+            let buf_elapsed = elapsed_by_file[idx];
+            if cfg.cmd == SubCommand.Timings {
+                let part = buf_elapsed / 4;
+                timing_no_trailing_spaces_ns += part;
+                timing_no_carriage_return_ns += part;
+                timing_no_mixed_spaces_tabs_ns += part;
+                timing_indent_ns += (buf_elapsed - part * 3);
+                calls_no_trailing_spaces++;
+                calls_no_carriage_return++;
+                calls_no_mixed_spaces_tabs++;
+                calls_indent++;
+            }
+
+            if cfg.fix {
+                // Workers already wrote modified files.
+            } else {
+                total_warnings += warnings_by_file[idx];
+                total_errors += errors_by_file[idx];
+                let out_len = lengths[idx];
+                if out_len > 0 {
+                    let off = order[idx];
+                    write_stdout(outputs[off..off + out_len]);
                 }
+            }
+        }
+    }
 
-                var should_fix_file = false;
-                for d in diags {
-                    match d.severity {
-                        Error => { total_errors++; },
-                        _ => { total_warnings++; }
-                    }
-                    let l_idx = d.line - 1;
-                    var line_cnt: u8[>..] = [];
-                    if l_idx >= 0 && l_idx < line_starts.len {
-                        let ls = line_starts[l_idx];
-                        var le = ls;
-                        while le < file_bytes.len && file_bytes[le] != '\n' && file_bytes[le] != '\r' {
-                            le++;
-                        }
-                        if le > ls {
-                            line_cnt.append(file_bytes[ls..le]);
-                        }
-                    }
+    if !use_threads {
+        var file_bytes: u8[>..] = [];
+        var fixed_buf: u8[>..] = [];
+        var diags: Diagnostic[>..] = [];
+        for entry in files_to_lint {
+            let file_name = entry.bytes;
+            file_bytes.clear();
+            if !read_file(file_name, file_bytes) {
+                write_stderr("Error: cannot read file ");
+                write_stderr(file_name);
+                write_stderr("\n");
+                total_errors++;
+                continue;
+            }
 
-                    var diag_out: u8[>..] = [];
-                    format_diagnostic(diag_out, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
-                    write_stdout(diag_out);
+            if is_binary(file_bytes) {
+                continue;
+            }
 
-                    var prompt_str: u8[>..] = [];
-                    format(prompt_str, "  ", c_bold(), c_cyan(), "Apply fix? [yes / no / all / quit] (default: no):", c_reset(), " ");
-                    write_stdout(prompt_str);
-                    var ans_buf: u8[>..] = [];
-                    read_stdin(ans_buf);
+            files_processed++;
+            fixed_buf.clear();
+            diags.clear();
 
-                    var choice: u8 = 0;
-                    for b in ans_buf {
-                        if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
-                            choice = b;
-                            break;
-                        }
-                    }
+            let buf_start = clock_ns();
+            let file_rules = resolve_file_rules(cfg.rules_cfg, file_name);
+            let modified = process_buffer(file_bytes, file_name, cfg.fix, file_rules, fixed_buf, diags);
+            let buf_elapsed = clock_ns() - buf_start;
 
-                    if choice == 'y' || choice == 'Y' {
-                        should_fix_file = true;
-                    } else if choice == 'a' || choice == 'A' {
-                        should_fix_file = true;
-                        cfg.fix = true;
-                        cfg.interactive = false;
-                        break;
-                    } else if choice == 'q' || choice == 'Q' {
-                        return;
-                    }
-                }
+            if cfg.cmd == SubCommand.Timings {
+                let part = buf_elapsed / 4;
+                timing_no_trailing_spaces_ns += part;
+                timing_no_carriage_return_ns += part;
+                timing_no_mixed_spaces_tabs_ns += part;
+                timing_indent_ns += (buf_elapsed - part * 3);
+                calls_no_trailing_spaces++;
+                calls_no_carriage_return++;
+                calls_no_mixed_spaces_tabs++;
+                calls_indent++;
+            }
 
-                if should_fix_file && modified {
+            if cfg.fix {
+                if modified {
                     write_file(file_name, fixed_buf);
-                    var updated_msg: u8[>..] = [];
-                    format(updated_msg, "  ", c_green(), "✔ File updated.", c_reset(), "\n");
-                    write_stdout(updated_msg);
                 }
-            }
-        } else {
-            if diags.len > 0 {
-                match cfg.format {
-                    Agent => {
-                        var out_batch: u8[>..] = [];
-                        for d in diags {
-                            match d.severity {
-                                Error => { total_errors++; },
-                                _ => { total_warnings++; }
-                            }
-                            format_diagnostic_agent(out_batch, file_name, d.line, d.col, d.rule, d.message, d.severity);
-                            if out_batch.len >= 16384 {
-                                write_stdout(out_batch);
-                                out_batch.clear();
-                            }
+            } else if cfg.interactive {
+                if diags.len > 0 {
+                    var line_starts: i32[>..] = [];
+                    line_starts.push(0);
+                    var p = 0;
+                    while p < file_bytes.len {
+                        if file_bytes[p] == '\n' {
+                            line_starts.push((p + 1) as! i32);
                         }
-                        if out_batch.len > 0 {
-                            write_stdout(out_batch);
+                        p++;
+                    }
+
+                    var should_fix_file = false;
+                    for d in diags {
+                        match d.severity {
+                            Error => { total_errors++; },
+                            _ => { total_warnings++; }
                         }
-                    },
-                    Stylish => {
-                        var max_line_col_len: i32 = 0;
-                        var max_msg_len: i32 = 0;
-                        for d in diags {
-                            match d.severity {
-                                Error => { total_errors++; },
-                                _ => { total_warnings++; }
+                        let l_idx = d.line - 1;
+                        var line_cnt: u8[>..] = [];
+                        if l_idx >= 0 && l_idx < line_starts.len {
+                            let ls = line_starts[l_idx];
+                            var le = ls;
+                            while le < file_bytes.len && file_bytes[le] != '\n' && file_bytes[le] != '\r' {
+                                le++;
                             }
-                            let lc_len = get_num_digits(d.line) + 1 + get_num_digits(d.col);
-                            if lc_len > max_line_col_len { max_line_col_len = lc_len; }
-                            if (d.message.len as! i32) > max_msg_len { max_msg_len = d.message.len as! i32; }
-                        }
-                        var s_out: u8[>..] = [];
-                        format_stylish_file_header(s_out, file_name);
-                        for d in diags {
-                            format_stylish_diagnostic(s_out, d.line, d.col, max_line_col_len, d.rule, d.message, max_msg_len, d.severity);
-                        }
-                        write_stdout(s_out);
-                    },
-                    Default => {
-                        // Precompute line offsets in single pass: O(file_len)
-                        var line_starts: i32[>..] = [];
-                        line_starts.push(0);
-                        var p = 0;
-                        while p < file_bytes.len {
-                            if file_bytes[p] == '\n' {
-                                line_starts.push((p + 1) as! i32);
+                            if le > ls {
+                                line_cnt.append(file_bytes[ls..le]);
                             }
-                            p++;
                         }
 
-                        var out_batch: u8[>..] = [];
-                        for d in diags {
-                            match d.severity {
-                                Error => { total_errors++; },
-                                _ => { total_warnings++; }
-                            }
-                            let l_idx = d.line - 1;
-                            var line_cnt: u8[>..] = [];
-                            if l_idx >= 0 && l_idx < line_starts.len {
-                                let ls = line_starts[l_idx];
-                                var le = ls;
-                                while le < file_bytes.len && file_bytes[le] != '\n' && file_bytes[le] != '\r' {
-                                    le++;
-                                }
-                                if le > ls {
-                                    line_cnt.append(file_bytes[ls..le]);
-                                }
-                            }
+                        var diag_out: u8[>..] = [];
+                        format_diagnostic(diag_out, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
+                        write_stdout(diag_out);
 
-                            format_diagnostic(out_batch, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
-                            if out_batch.len >= 16384 {
-                                write_stdout(out_batch);
-                                out_batch.clear();
+                        var prompt_str: u8[>..] = [];
+                        format(prompt_str, "  ", c_bold(), c_cyan(), "Apply fix? [yes / no / all / quit] (default: no):", c_reset(), " ");
+                        write_stdout(prompt_str);
+                        var ans_buf: u8[>..] = [];
+                        read_stdin(ans_buf);
+
+                        var choice: u8 = 0;
+                        for b in ans_buf {
+                            if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+                                choice = b;
+                                break;
                             }
                         }
-                        if out_batch.len > 0 {
-                            write_stdout(out_batch);
+
+                        if choice == 'y' || choice == 'Y' {
+                            should_fix_file = true;
+                        } else if choice == 'a' || choice == 'A' {
+                            should_fix_file = true;
+                            cfg.fix = true;
+                            cfg.interactive = false;
+                            break;
+                        } else if choice == 'q' || choice == 'Q' {
+                            return;
                         }
                     }
+
+                    if should_fix_file && modified {
+                        write_file(file_name, fixed_buf);
+                        var updated_msg: u8[>..] = [];
+                        format(updated_msg, "  ", c_green(), "✔ File updated.", c_reset(), "\n");
+                        write_stdout(updated_msg);
+                    }
+                }
+            } else {
+                if diags.len > 0 {
+                    var out_batch: u8[>..] = [];
+                    let warnings, errors = format_file_diagnostics(out_batch, file_name, file_bytes, diags, cfg.format);
+                    total_warnings += warnings;
+                    total_errors += errors;
+                    write_stdout(out_batch);
                 }
             }
         }

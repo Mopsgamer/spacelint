@@ -1,6 +1,7 @@
 // Core whitespace checking and fixing rules for spacelint.
 import std;
 import os;
+import src.lang;
 import src.glob;
 
 enum RuleSeverity {
@@ -43,6 +44,16 @@ struct RulesConfig {
     indent_global: IndentRuleKind,
     indent_exts: IndentExtOverride[..64],
     overrides: RuleOverride[..32]
+}
+
+// Resolved rules for one file. Unlike RulesConfig this is flat, so it can be
+// sent to a worker without copying (or flattening) the whole configuration.
+struct FileRules {
+    trailing_spaces_sev: RuleSeverity,
+    carriage_return_sev: RuleSeverity,
+    mixed_spaces_tabs_sev: RuleSeverity,
+    indent_sev: RuleSeverity,
+    indent_kind: IndentRuleKind
 }
 
 struct Diagnostic {
@@ -155,44 +166,65 @@ fn get_trailing_ws_len(line: const u8[:]) -> i32 {
 }
 
 
-fn get_rules_for_file(base_cfg: RulesConfig, file_path: const u8[:]) -> RulesConfig {
-    if base_cfg.overrides.len == 0 {
-        return base_cfg;
-    }
+// Resolves the effective severities and indentation kind for one file without
+// copying the whole RulesConfig, which holds config-only slices.
+fn resolve_file_rules(base_cfg: const RulesConfig&, file_path: const u8[:]) -> FileRules {
+    var trailing_spaces_sev = base_cfg.trailing_spaces_sev;
+    var carriage_return_sev = base_cfg.carriage_return_sev;
+    var mixed_spaces_tabs_sev = base_cfg.mixed_spaces_tabs_sev;
+    var indent_sev = base_cfg.indent_sev;
+    var indent_global = base_cfg.indent_global;
 
-    var norm_f: u8[>..] = [];
-    normalize_path_for_match(file_path, norm_f);
+    if base_cfg.overrides.len > 0 {
+        var norm_f: u8[>..] = [];
+        normalize_path_for_match(file_path, norm_f);
 
-    var effective_cfg = base_cfg;
-    for ov in base_cfg.overrides {
-        var is_match = false;
-        for g in ov.globs {
-            if match_parsed_glob(g, norm_f) {
-                is_match = true;
-                break;
+        for ov in base_cfg.overrides {
+            var is_match = false;
+            for g in ov.globs {
+                if match_parsed_glob(g, norm_f) {
+                    is_match = true;
+                    break;
+                }
+            }
+
+            if is_match {
+                if ov.has_trailing_spaces {
+                    trailing_spaces_sev = ov.trailing_spaces_sev;
+                }
+                if ov.has_carriage_return {
+                    carriage_return_sev = ov.carriage_return_sev;
+                }
+                if ov.has_mixed_spaces_tabs {
+                    mixed_spaces_tabs_sev = ov.mixed_spaces_tabs_sev;
+                }
+                if ov.has_indent {
+                    indent_sev = ov.indent_sev;
+                }
+                if ov.has_indent_kind {
+                    indent_global = ov.indent_kind;
+                }
             }
         }
+    }
 
-        if is_match {
-            if ov.has_trailing_spaces {
-                effective_cfg.trailing_spaces_sev = ov.trailing_spaces_sev;
-            }
-            if ov.has_carriage_return {
-                effective_cfg.carriage_return_sev = ov.carriage_return_sev;
-            }
-            if ov.has_mixed_spaces_tabs {
-                effective_cfg.mixed_spaces_tabs_sev = ov.mixed_spaces_tabs_sev;
-            }
-            if ov.has_indent {
-                effective_cfg.indent_sev = ov.indent_sev;
-            }
-            if ov.has_indent_kind {
-                effective_cfg.indent_global = ov.indent_kind;
-            }
+    // An extension-specific indent setting wins over the global default.
+    let file_ext = get_extension(file_path);
+    var indent_kind = indent_global;
+    for rule in base_cfg.indent_exts {
+        if file_ext == rule.ext {
+            indent_kind = rule.kind;
+            break;
         }
     }
 
-    return effective_cfg;
+    return FileRules {
+        trailing_spaces_sev: trailing_spaces_sev,
+        carriage_return_sev: carriage_return_sev,
+        mixed_spaces_tabs_sev: mixed_spaces_tabs_sev,
+        indent_sev: indent_sev,
+        indent_kind: indent_kind
+    };
 }
 
 // Autodetects if spaces or tabs predominate for indentation across the text.
