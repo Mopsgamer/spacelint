@@ -6,10 +6,19 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Tag/version to release (e.g. v0.1.0)'
-        required: false
-        default: ''
+      bump:
+        description: 'SemVer bump'
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - rc
+          - rc-patch
+          - rc-minor
+          - rc-major
+        default: patch
 
 permissions:
   contents: write
@@ -17,7 +26,7 @@ permissions:
   attestations: write
 
 env:
-  SPACELINT_VERSION: ${{ github.event.inputs.tag }}
+  SPACELINT_BUMP: ${{ github.event.inputs.bump }}
 
 jobs:
   build-linux-x64:
@@ -297,17 +306,69 @@ jobs:
       - name: Determine Release Tag
         id: release_tag
         run: |
-          TAG="${SPACELINT_VERSION:-$(git describe --tags --always)}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release version: $TAG (expected vMAJOR.MINOR.PATCH)"
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_NAME" != "$TAG" ]]; then
-            echo "Pushed tag $GITHUB_REF_NAME does not match release version $TAG"
-            exit 1
-          fi
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
-          echo "Releasing tag: ${TAG}"
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          bump = os.environ.get("SPACELINT_BUMP", "patch").strip() or "patch"
+
+          if os.environ.get("GITHUB_EVENT_NAME") == "push":
+              tag = os.environ.get("GITHUB_REF_NAME", "")
+          else:
+              stable_pattern = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$")
+              rc_pattern = re.compile(r"^v(\d+)\.(\d+)\.(\d+)-rc\.(\d+)(?:\+[0-9A-Za-z.-]+)?$")
+              tags = subprocess.check_output(
+                  ["git", "tag", "--list", "v*"], text=True
+              ).splitlines()
+              stable_versions = [
+                  (tuple(map(int, match.groups())), candidate)
+                  for candidate in tags
+                  if (match := stable_pattern.fullmatch(candidate))
+              ]
+              latest = max(stable_versions, default=((0, 0, 0), "v0.0.0"))[0]
+              kind = bump.removeprefix("rc-")
+
+              if bump == "rc":
+                  kind = "patch"
+              if kind not in {"major", "minor", "patch"}:
+                  print(f"Invalid SemVer bump: {bump}", file=sys.stderr)
+                  sys.exit(1)
+
+              major, minor, patch = latest
+              if kind == "major":
+                  target = (major + 1, 0, 0)
+              elif kind == "minor":
+                  target = (major, minor + 1, 0)
+              else:
+                  target = (major, minor, patch + 1)
+
+              if bump == "rc" or bump.startswith("rc-"):
+                  rc_versions = [
+                      int(match.group(4))
+                      for candidate in tags
+                      if (match := rc_pattern.fullmatch(candidate))
+                      and tuple(map(int, match.groups()[:3])) == target
+                  ]
+                  rc_number = max(rc_versions, default=0) + 1
+                  tag = f"v{target[0]}.{target[1]}.{target[2]}-rc.{rc_number}"
+              else:
+                  tag = f"v{target[0]}.{target[1]}.{target[2]}"
+
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?", tag):
+              print(f"Invalid release version: {tag} (expected vMAJOR.MINOR.PATCH, optionally with a prerelease/build suffix)", file=sys.stderr)
+              sys.exit(1)
+          if os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF_NAME") != tag:
+              print(f"Pushed tag {os.environ.get('GITHUB_REF_NAME')} does not match release version {tag}", file=sys.stderr)
+              sys.exit(1)
+
+          prerelease = "-" in tag.split("+", 1)[0]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"tag={tag}\n")
+              output.write(f"prerelease={str(prerelease).lower()}\n")
+          print(f"Releasing tag: {tag}")
+          PY
 
       - name: Update CHANGELOG.md for Release
         env:
@@ -404,4 +465,4 @@ jobs:
             dist/spacelint-*
             packslip.sigstore.json
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.release_tag.outputs.prerelease == 'true' }}
