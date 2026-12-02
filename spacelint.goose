@@ -20,6 +20,88 @@ fn process_buffer(
     return process_buffer_with_rules(text, file_path, fix, rules, out_fixed, out_diags);
 }
 
+fn uses_brace_nesting_indent(language: Lang) -> bool {
+    return language == Lang.TypeScript || language == Lang.JavaScript ||
+        language == Lang.CPP || language == Lang.C || language == Lang.Rust ||
+        language == Lang.Zig || language == Lang.Goose || language == Lang.Vlang ||
+        language == Lang.D || language == Lang.AssemblyScript || language == Lang.Kotlin ||
+        language == Lang.Java || language == Lang.Dart || language == Lang.Odin ||
+        language == Lang.Go || language == Lang.Swift || language == Lang.CSharp ||
+        language == Lang.Scala || language == Lang.PHP || language == Lang.Solidity ||
+        language == Lang.Protobuf || language == Lang.Shader || language == Lang.Groovy ||
+        language == Lang.Haxe || language == Lang.Typst || language == Lang.KDL ||
+        language == Lang.CUE || language == Lang.Verilog || language == Lang.Apex ||
+        language == Lang.Ballerina || language == Lang.Ceylon || language == Lang.Chapel ||
+        language == Lang.Hack || language == Lang.QML || language == Lang.ReasonML ||
+        language == Lang.Rescript || language == Lang.Vala || language == Lang.Xtend ||
+        language == Lang.GameDev;
+}
+
+fn update_brace_nesting_depth(
+    line: const u8[:],
+    depth: i32,
+    in_block_comment: bool&,
+    quote: u8&,
+    escaped: bool&,
+    in_extern_c_block: bool&,
+    is_preprocessor_line: bool,
+    is_extern_c_open_line: bool
+) -> i32 {
+    var result = depth;
+    if is_preprocessor_line {
+        return result;
+    }
+
+    if in_extern_c_block {
+        var first = 0;
+        while first < line.len && (line[first] == ' ' || line[first] == '\t') { first++; }
+        if first < line.len && line[first] == '}' {
+            in_extern_c_block = false;
+        }
+        return result;
+    }
+    if is_extern_c_open_line {
+        in_extern_c_block = true;
+        return result;
+    }
+
+    var idx = 0;
+    while idx < line.len {
+        let c = line[idx];
+        if in_block_comment {
+            if idx + 1 < line.len && c == '*' && line[idx + 1] == '/' {
+                in_block_comment = false;
+                idx += 2;
+                continue;
+            }
+        } else if quote != 0 {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quote {
+                quote = 0;
+            }
+        } else if idx + 1 < line.len && c == '/' && line[idx + 1] == '/' {
+            break;
+        } else if idx + 1 < line.len && c == '/' && line[idx + 1] == '*' {
+            in_block_comment = true;
+            idx += 2;
+            continue;
+        } else if c == '"' || c == '\'' || c == '`' {
+            quote = c;
+        } else if c == '{' || c == '(' || c == '[' {
+            result++;
+        } else if c == '}' || c == ')' || c == ']' {
+            result--;
+            if result < 0 { result = 0; }
+        }
+        idx++;
+    }
+    escaped = false;
+    return result;
+}
+
 fn process_buffer_with_rules(
     text: const u8[:],
     file_path: const u8[:],
@@ -67,6 +149,13 @@ fn process_buffer_with_rules(
     var in_multiline_str = false;
     var str_delimiter: u8 = 0; // '`', '"', '\'', ']'
     var str_delimiter_len: i32 = 1; // 1 for `, 2 for ]], 3 for """ or '''
+    var json_indent_depth: i32 = 0;
+    var json_in_block_comment = false;
+    var brace_indent_depth: i32 = 0;
+    var brace_in_block_comment = false;
+    var brace_quote: u8 = 0;
+    var brace_escaped = false;
+    var brace_in_extern_c_block = false;
     var was_modified = false;
 
     // Scan lines
@@ -347,8 +436,113 @@ fn process_buffer_with_rules(
             lead_idx++;
         }
 
+        var json_tab_indent: i32 = 0;
+        if language == Lang.JSON && rules.indent_blocks {
+            var expected_depth = json_indent_depth;
+            if !json_in_block_comment {
+                var prefix_idx = lead_idx;
+                while prefix_idx < trimmed_line.len && (trimmed_line[prefix_idx] == '}' || trimmed_line[prefix_idx] == ']') {
+                    expected_depth--;
+                    prefix_idx++;
+                }
+            }
+            if expected_depth < 0 {
+                expected_depth = 0;
+            }
+            json_tab_indent = expected_depth;
+
+            var in_json_string = false;
+            var json_escape = false;
+            var in_json_line_comment = false;
+            var json_idx = 0;
+            while json_idx < trimmed_line.len {
+                let c = trimmed_line[json_idx];
+                if in_json_line_comment {
+                    break;
+                } else if json_in_block_comment {
+                    if json_idx + 1 < trimmed_line.len && c == '*' && trimmed_line[json_idx + 1] == '/' {
+                        json_in_block_comment = false;
+                        json_idx += 2;
+                        continue;
+                    }
+                } else if in_json_string {
+                    if json_escape {
+                        json_escape = false;
+                    } else if c == '\\' {
+                        json_escape = true;
+                    } else if c == '"' {
+                        in_json_string = false;
+                    }
+                } else if c == '"' {
+                    in_json_string = true;
+                } else if json_idx + 1 < trimmed_line.len && c == '/' && trimmed_line[json_idx + 1] == '/' {
+                    in_json_line_comment = true;
+                } else if json_idx + 1 < trimmed_line.len && c == '/' && trimmed_line[json_idx + 1] == '*' {
+                    json_in_block_comment = true;
+                    json_idx += 2;
+                    continue;
+                } else if c == '{' || c == '[' {
+                    json_indent_depth++;
+                } else if c == '}' || c == ']' {
+                    json_indent_depth--;
+                    if json_indent_depth < 0 {
+                        json_indent_depth = 0;
+                    }
+                }
+                json_idx++;
+            }
+        }
+
+        let brace_indent_enabled = rules.indent_blocks && language != Lang.JSON &&
+            uses_brace_nesting_indent(language);
+        var brace_expected_indent = brace_indent_depth;
+        var brace_line_is_closer = false;
+        let brace_is_preprocessor_line = brace_indent_enabled &&
+            lead_idx < trimmed_line.len && trimmed_line[lead_idx] == '#';
+        let brace_code = trimmed_line[lead_idx..];
+        let brace_is_extern_c_open_line = language == Lang.CPP && brace_code.len >= 12 &&
+            brace_code[0..12] == "extern \"C\" {";
+        var brace_line_is_code = brace_indent_enabled && !brace_in_block_comment &&
+            brace_quote == 0 && !brace_in_extern_c_block && !brace_is_preprocessor_line;
+        if brace_line_is_code && brace_indent_depth == 0 &&
+            (lead_idx >= trimmed_line.len || trimmed_line[lead_idx] != '}') {
+            brace_line_is_code = false;
+        }
+        if brace_line_is_code {
+            var closing_idx = lead_idx;
+            while closing_idx < trimmed_line.len &&
+                (trimmed_line[closing_idx] == '}' || trimmed_line[closing_idx] == ')' || trimmed_line[closing_idx] == ']') {
+                brace_expected_indent--;
+                closing_idx++;
+            }
+            brace_line_is_closer = closing_idx > lead_idx;
+            let code = trimmed_line[lead_idx..];
+            if !brace_line_is_closer &&
+                ((code.len >= 4 && code[0..4] == "case") ||
+                 (code.len >= 8 && code[0..8] == "default:")) {
+                brace_expected_indent--;
+            }
+            if brace_expected_indent < 0 {
+                brace_expected_indent = 0;
+            }
+        }
+
         let is_empty_line = trimmed_line.len == 0;
         let is_mixed = leading_spaces > 0 && leading_tabs > 0;
+        var brace_indent_mismatch = false;
+        if brace_line_is_code {
+            if target_indent_spaces {
+                if brace_line_is_closer {
+                    brace_indent_mismatch = leading_spaces != brace_expected_indent * indent_step;
+                } else {
+                    brace_indent_mismatch = leading_spaces < brace_expected_indent * indent_step;
+                }
+            } else if brace_line_is_closer {
+                brace_indent_mismatch = leading_tabs != brace_expected_indent;
+            } else {
+                brace_indent_mismatch = leading_tabs < brace_expected_indent;
+            }
+        }
 
         // Check for JSDoc / TSDoc exception:
         // Inside a block comment, a line starting with tabs and spaces aligning '*' (e.g. `\t * ...`)
@@ -380,6 +574,27 @@ fn process_buffer_with_rules(
                         severity: rules.indent_sev
                     };
                     out_diags.push(d);
+                } else if target_indent_spaces && language == Lang.JSON && rules.indent_blocks &&
+                    leading_spaces != json_tab_indent * indent_step {
+                    let d = Diagnostic {
+                        line: line_num,
+                        col: 1,
+                        end_col: (lead_idx + 1) as! i32,
+                        rule: "indent",
+                        message: "Indentation does not match JSON nesting depth",
+                        severity: rules.indent_sev
+                    };
+                    out_diags.push(d);
+                } else if target_indent_spaces && brace_indent_mismatch {
+                    let d = Diagnostic {
+                        line: line_num,
+                        col: 1,
+                        end_col: (lead_idx + 1) as! i32,
+                        rule: "indent",
+                        message: "Indentation does not match block nesting depth",
+                        severity: rules.indent_sev
+                    };
+                    out_diags.push(d);
                 } else if !target_indent_spaces && leading_spaces > 0 && !is_jsdoc_star_line {
                     let d = Diagnostic {
                         line: line_num,
@@ -390,8 +605,42 @@ fn process_buffer_with_rules(
                         severity: rules.indent_sev
                     };
                     out_diags.push(d);
+                } else if !target_indent_spaces && language == Lang.JSON && rules.indent_blocks &&
+                    leading_tabs != json_tab_indent {
+                    let d = Diagnostic {
+                        line: line_num,
+                        col: 1,
+                        end_col: (lead_idx + 1) as! i32,
+                        rule: "indent",
+                        message: "Indentation does not match JSON nesting depth",
+                        severity: rules.indent_sev
+                    };
+                    out_diags.push(d);
+                } else if !target_indent_spaces && brace_indent_mismatch {
+                    let d = Diagnostic {
+                        line: line_num,
+                        col: 1,
+                        end_col: (lead_idx + 1) as! i32,
+                        rule: "indent",
+                        message: "Indentation does not match block nesting depth",
+                        severity: rules.indent_sev
+                    };
+                    out_diags.push(d);
                 }
             }
+        }
+
+        if brace_indent_enabled {
+            brace_indent_depth = update_brace_nesting_depth(
+                trimmed_line,
+                brace_indent_depth,
+                brace_in_block_comment,
+                brace_quote,
+                brace_escaped,
+                brace_in_extern_c_block,
+                brace_is_preprocessor_line,
+                brace_is_extern_c_open_line
+            );
         }
 
         // 4. Construct fixed line
@@ -414,7 +663,27 @@ fn process_buffer_with_rules(
                     out_fixed.append(trimmed_line);
                 } else {
                     // Indentation conversion
-                    if is_jsdoc_star_line {
+                    if language == Lang.JSON && rules.indent_blocks && !target_indent_spaces {
+                        for t in json_tab_indent { out_fixed.push('\t'); }
+                        out_fixed.append(rest_of_line);
+                    } else if brace_line_is_code {
+                        if target_indent_spaces {
+                            let indent_spaces = if brace_line_is_closer || leading_spaces < brace_expected_indent * indent_step {
+                                brace_expected_indent * indent_step
+                            } else {
+                                leading_tabs * indent_step + leading_spaces
+                            };
+                            for s in indent_spaces { out_fixed.push(' '); }
+                        } else {
+                            let indent_tabs = if brace_line_is_closer || leading_tabs < brace_expected_indent {
+                                brace_expected_indent
+                            } else {
+                                leading_tabs
+                            };
+                            for t in indent_tabs { out_fixed.push('\t'); }
+                        }
+                        out_fixed.append(rest_of_line);
+                    } else if is_jsdoc_star_line {
                         if !target_indent_spaces {
                             for t in leading_tabs { out_fixed.push('\t'); }
                             out_fixed.push(' ');
@@ -468,13 +737,9 @@ fn format_file_diagnostics(
 
     match fmt {
         Agent => {
-            for d in diags {
-                match d.severity {
-                    Error => { errors++; },
-                    _ => { warnings++; }
-                }
-                format_diagnostic_agent(out, file_name, d.line, d.col, d.rule, d.message, d.severity);
-            }
+            let agent_warnings, agent_errors = format_agent_diagnostics(out, file_name, diags);
+            warnings += agent_warnings;
+            errors += agent_errors;
         },
         Stylish => {
             var max_line_col_len: i32 = 0;
@@ -551,7 +816,7 @@ struct LintResult {
     output: u8[]
 }
 
-thread_fn lint_worker(fix: bool, fmt: FormatOption) {
+thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool) {
     var file_bytes: u8[>..] = [];
     var fixed_buf: u8[>..] = [];
     var diags: Diagnostic[>..] = [];
@@ -594,7 +859,15 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption) {
             });
         } else {
             var out: u8[>..] = [];
-            let warnings, errors = format_file_diagnostics(out, job.path, file_bytes, diags, fmt);
+            var warnings: i32 = 0;
+            var errors: i32 = 0;
+            if summarize_agent {
+                var agent_issues: AgentIssueGroup[>..] = [];
+                warnings, errors = collect_agent_file_issues(job.path, diags, agent_issues);
+                serialize_agent_file_issues(out, job.path, diags, agent_issues);
+            } else {
+                warnings, errors = format_file_diagnostics(out, job.path, file_bytes, diags, fmt);
+            }
             qput(LintResult {
                 idx: job.idx, status: 0, modified: modified,
                 warnings: warnings, errors: errors, elapsed_ns: elapsed,
@@ -869,13 +1142,11 @@ fn main() {
         } else {
             match cfg.format {
                 Agent => {
-                    for d in diags {
-                        match d.severity {
-                            Error => { total_errors++; },
-                            _ => { total_warnings++; }
-                        }
-                        print_diagnostic_agent("<stdin>", d.line, d.col, d.rule, d.message, d.severity);
-                    }
+                    var agent_out: u8[>..] = [];
+                    let agent_warnings, agent_errors = format_agent_diagnostics(agent_out, "<stdin>", diags);
+                    total_warnings += agent_warnings;
+                    total_errors += agent_errors;
+                    write_stdout(agent_out);
                 },
                 Stylish => {
                     if diags.len > 0 {
@@ -973,6 +1244,12 @@ fn main() {
     // Threads pay off only once there is enough work to amortize spawning.
     let n_files = files_to_lint.len;
     let use_threads = !cfg.interactive && n_files >= 32 && hardware_threads() > 1;
+    let summarize_agent = match cfg.format {
+        Agent => n_files > 1 && !cfg.interactive && !cfg.fix,
+        _ => false
+    };
+    var agent_issue_groups: AgentIssueGroup[>..] = [];
+    var agent_issue_records: u8[>..] = [];
 
     if use_threads {
         let requested_workers = min(hardware_threads(), n_files);
@@ -990,7 +1267,7 @@ fn main() {
 
         var ids: i64[>..] = [];
         for i in n_workers {
-            ids.push(thread_spawn(lint_worker, cfg.fix, cfg.format));
+            ids.push(thread_spawn(lint_worker, cfg.fix, cfg.format, summarize_agent));
         }
 
         // Results arrive in completion order; index them by file position so
@@ -1060,7 +1337,13 @@ fn main() {
                 let out_len = lengths[idx];
                 if out_len > 0 {
                     let off = order[idx];
-                    write_stdout(outputs[off..off + out_len]);
+                    if summarize_agent {
+                        let records = outputs[off..off + out_len];
+                        merge_serialized_agent_issues(agent_issue_groups, records);
+                        agent_issue_records.append(records);
+                    } else {
+                        write_stdout(outputs[off..off + out_len]);
+                    }
                 }
             }
         }
@@ -1180,14 +1463,32 @@ fn main() {
                 }
             } else {
                 if diags.len > 0 {
-                    var out_batch: u8[>..] = [];
-                    let warnings, errors = format_file_diagnostics(out_batch, file_name, file_bytes, diags, cfg.format);
-                    total_warnings += warnings;
-                    total_errors += errors;
-                    write_stdout(out_batch);
+                    if summarize_agent {
+                        var file_issues: AgentIssueGroup[>..] = [];
+                        let warnings, errors = collect_agent_file_issues(file_name, diags, file_issues);
+                        total_warnings += warnings;
+                        total_errors += errors;
+                        var serialized_issues: u8[>..] = [];
+                        serialize_agent_file_issues(serialized_issues, file_name, diags, file_issues);
+                        merge_serialized_agent_issues(agent_issue_groups, serialized_issues);
+                        agent_issue_records.append(serialized_issues);
+                    } else {
+                        var out_batch: u8[>..] = [];
+                        let warnings, errors = format_file_diagnostics(out_batch, file_name, file_bytes, diags, cfg.format);
+                        total_warnings += warnings;
+                        total_errors += errors;
+                        write_stdout(out_batch);
+                    }
                 }
             }
         }
+    }
+
+    if summarize_agent {
+        var agent_summary: u8[>..] = [];
+        format_agent_issue_groups(agent_summary, agent_issue_groups);
+        format_single_file_agent_details(agent_summary, agent_issue_groups, agent_issue_records);
+        write_stdout(agent_summary);
     }
 
     if !cfg.fix {

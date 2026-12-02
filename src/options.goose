@@ -120,6 +120,31 @@ fn parse_indent_value_str(val: const u8[:]) -> IndentRuleKind {
     return IndentRuleKind.Tabs;
 }
 
+fn parse_indent_blocks_option(options_node: json::Node?) -> bool, bool {
+    var found = false;
+    var enabled = true;
+    if !options_node {
+        return found, enabled;
+    }
+    json::each(options_node) { child =>
+        if child.key == "blocks" {
+            match child.val {
+                Str sv => {
+                    if sv.s == "on" {
+                        found = true;
+                        enabled = true;
+                    } else if sv.s == "off" {
+                        found = true;
+                        enabled = false;
+                    }
+                },
+                _ => {}
+            }
+        }
+    };
+    return found, enabled;
+}
+
 fn handle_indent_rule_option(rc: RulesConfig&, sev: RuleSeverity, option_node: json::Node?) {
     rc.indent_sev = sev;
     if !option_node {
@@ -140,6 +165,15 @@ fn handle_indent_rule_option(rc: RulesConfig&, sev: RuleSeverity, option_node: j
             rc.indent_global = parse_indent_value_str(sv.s);
         },
         _ => {}
+    }
+    let has_blocks, blocks_enabled = parse_indent_blocks_option(option_node);
+    if has_blocks {
+        rc.indent_blocks = blocks_enabled;
+    }
+    let next_option_node = option_node.next;
+    let has_next_blocks, next_blocks_enabled = parse_indent_blocks_option(next_option_node);
+    if has_next_blocks {
+        rc.indent_blocks = next_blocks_enabled;
     }
 }
 
@@ -243,6 +277,17 @@ fn parse_rules_node_for_override(ov: RuleOverride&, rules_node: json::Node?) {
                                     ov.indent_kind = parse_indent_value_str(sv.s);
                                 },
                                 _ => {}
+                            }
+                            let has_blocks, blocks_enabled = parse_indent_blocks_option(opt_node);
+                            if has_blocks {
+                                ov.has_indent_blocks = true;
+                                ov.indent_blocks = blocks_enabled;
+                            }
+                            let next_option_node = opt_node.next;
+                            let has_next_blocks, next_blocks_enabled = parse_indent_blocks_option(next_option_node);
+                            if has_next_blocks {
+                                ov.has_indent_blocks = true;
+                                ov.indent_blocks = next_blocks_enabled;
                             }
                         }
                     }

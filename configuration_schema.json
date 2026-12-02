@@ -87,6 +87,16 @@
         }
       ]
     },
+    "indentOptions": {
+      "type": "object",
+      "properties": {
+        "blocks": {
+          "type": "string",
+          "enum": ["on", "off"]
+        }
+      },
+      "additionalProperties": false
+    },
     "rulesObject": {
       "type": "object",
       "description": "Individual rule configurations.",
@@ -117,10 +127,13 @@
                 },
                 {
                   "$ref": "#/definitions/indentOption"
+                },
+                {
+                  "$ref": "#/definitions/indentOptions"
                 }
               ],
               "minItems": 1,
-              "maxItems": 2
+              "maxItems": 3
             }
           ]
         }

@@ -9,7 +9,7 @@ See also https://github.com/editorlint/editorlint.
 - **Rich Diagnostics Output**: Diagnostics and summaries formatted with line numbers, code snippets, caret underlines, and timing stats.
 - **Multiple Output Formats**:
   - `-f default` / `--format default`: Full visual diagnostics with code snippets and caret underlines.
-  - `-f agent` / `--format agent`: Compact, uncolored single-line format (`<file>:<line>:<col>: warning spacelint(<rule>): <message>`).
+  - `-f agent` / `--format agent`: Compact, uncolored format. Single-file scans combine repeated diagnostics into comma-separated line ranges; multi-file scans summarize shared issues by directory and extension with affected-file counts, while issues isolated to one file retain their line details.
   - `-f stylish` / `--format stylish`: ESLint-compatible stylish format with underlined file headers, aligned columns, and summary.
 - **Rules & Categories**:
   - `correctness`: `no-trailing-spaces`, `no-carriage-return`, `no-mixed-spaces-and-tabs`.
@@ -137,7 +137,7 @@ Spacelint classifies rules into categories:
   - `no-carriage-return`: Disallows carriage return (`\r`) characters.
   - `no-mixed-spaces-and-tabs`: Disallows mixing tabs and spaces in indentation.
 - **`style`**: Formatting and indentation style preferences:
-  - `indent`: Enforces consistent space or tab indentation.
+  - `indent`: Enforces consistent space or tab indentation and checks bracket nesting in supported languages.
 - **`all`**: Targets all rules at once.
 
 ### Severity Levels
@@ -150,10 +150,13 @@ Categories and rules support the following severity values:
 ### Indentation Configuration
 
 The `indent` rule can be configured to enforce specific indentation:
+- **Off**: `"off"`.
 - **Spaces**: `["warn", 2]`, `["error", 4]`, or simply `2` / `4`.
 - **Tabs**: `["warn", "tabs"]` or `"tabs"`.
 - **Auto-detection**: `["warn", "auto"]` or `"auto"`.
-- **Off**: `"off"`.
+- **Block nesting**: Enabled by default; set the third option to `{"blocks": "off"}` to disable bracket-based indentation checks, or `"on"` to enable them.
+
+Block nesting follows `{}`, `()`, and `[]` according to the file's language. `--fix` uses the same expected depth.
 
 ### Overrides
 

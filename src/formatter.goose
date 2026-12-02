@@ -169,10 +169,342 @@ fn format_diagnostic_agent(out: u8[>..]&, file: const u8[:], line_num: i32, col:
     format(out, file, ":", line_num, ":", col, ": ", sev_str, " spacelint(", rule, "): ", msg, "\n");
 }
 
-fn print_diagnostic_agent(file: const u8[:], line_num: i32, col: i32, rule: const u8[:], msg: const u8[:], sev: RuleSeverity) {
-    var buf: u8[>..] = [];
-    format_diagnostic_agent(buf, file, line_num, col, rule, msg, sev);
-    write_stdout(buf);
+fn format_diagnostic_agent_ranges(out: u8[>..]&, file: const u8[:], lines: i32[>..]&, rule: const u8[:], msg: const u8[:], sev: RuleSeverity) {
+    let sev_str = match sev {
+        Error => "error",
+        _ => "warning"
+    };
+    format(out, file, ":");
+
+    var range_start = lines[0];
+    var range_end = range_start;
+    var idx = 1;
+    while idx < lines.len {
+        let line = lines[idx];
+        if line == range_end + 1 {
+            range_end = line;
+        } else {
+            if range_start == range_end {
+                format(out, range_start);
+            } else {
+                format(out, range_start, "-", range_end);
+            }
+            out.push(',');
+            range_start = line;
+            range_end = line;
+        }
+        idx++;
+    }
+
+    if range_start == range_end {
+        format(out, range_start);
+    } else {
+        format(out, range_start, "-", range_end);
+    }
+    format(out, ": ", sev_str, " spacelint(", rule, "): ", msg, "\n");
+}
+
+struct AgentIssueGroup {
+    extension: u8[..64],
+    directory: u8[..512],
+    same_directory: bool,
+    rule: u8[..64],
+    message: u8[..256],
+    severity: RuleSeverity,
+    files: i32,
+    diagnostics: i32
+}
+
+fn append_agent_file_extension(out: u8[>..]&, path: const u8[:]) {
+    var basename_start = 0;
+    var i = 0;
+    while i < path.len {
+        if path[i] == '/' || path[i] == '\\' {
+            basename_start = i + 1;
+        }
+        i++;
+    }
+
+    var extension_start = path.len;
+    i = basename_start;
+    while i < path.len {
+        if path[i] == '.' {
+            extension_start = i;
+        }
+        i++;
+    }
+
+    if extension_start <= basename_start || extension_start == path.len {
+        out.append("<no-extension>");
+    } else {
+        out.append(path[extension_start..]);
+    }
+}
+
+fn append_agent_file_directory(out: u8[>..]&, path: const u8[:]) {
+    var separator_idx = -1;
+    var i = 0;
+    while i < path.len {
+        if path[i] == '/' || path[i] == '\\' {
+            separator_idx = i;
+        }
+        i++;
+    }
+    if separator_idx < 0 {
+        out.append("./");
+    } else {
+        out.append(path[0..separator_idx + 1]);
+    }
+}
+
+fn collect_agent_file_issues(path: const u8[:], diags: Diagnostic[>..]&, out: AgentIssueGroup[>..]&) -> i32, i32 {
+    out.clear();
+    var warnings: i32 = 0;
+    var errors: i32 = 0;
+    var extension: u8[>..] = [];
+    var directory: u8[>..] = [];
+    append_agent_file_extension(extension, path);
+    append_agent_file_directory(directory, path);
+
+    for d in diags {
+        match d.severity {
+            Error => { errors++; },
+            _ => { warnings++; }
+        }
+        var idx = 0;
+        var found = false;
+        while idx < out.len {
+            if out[idx].rule == d.rule && out[idx].message == d.message && out[idx].severity == d.severity {
+                out[idx].diagnostics++;
+                found = true;
+                break;
+            }
+            idx++;
+        }
+        if !found {
+            var group = AgentIssueGroup {
+                extension: [],
+                directory: [],
+                same_directory: true,
+                rule: [],
+                message: [],
+                severity: d.severity,
+                files: 1,
+                diagnostics: 1
+            };
+            group.extension.append(extension);
+            group.directory.append(directory);
+            group.rule.append(d.rule);
+            group.message.append(d.message);
+            out.push(group);
+        }
+    }
+    return warnings, errors;
+}
+
+fn merge_agent_file_issue(groups: AgentIssueGroup[>..]&, issue: const AgentIssueGroup&) {
+    var idx = 0;
+    var found = false;
+    while idx < groups.len {
+        if groups[idx].extension == issue.extension && groups[idx].rule == issue.rule && groups[idx].message == issue.message && groups[idx].severity == issue.severity {
+            if groups[idx].directory != issue.directory {
+                groups[idx].same_directory = false;
+            }
+            groups[idx].files++;
+            groups[idx].diagnostics += issue.diagnostics;
+            found = true;
+            break;
+        }
+        idx++;
+    }
+    if !found {
+        groups.push(issue);
+    }
+}
+
+fn serialize_agent_file_issues(out: u8[>..]&, path: const u8[:], diags: Diagnostic[>..]&, file_issues: AgentIssueGroup[>..]&) {
+    for issue in file_issues {
+        var matching_diags: Diagnostic[>..] = [];
+        for d in diags {
+            if d.rule == issue.rule && d.message == issue.message && d.severity == issue.severity {
+                matching_diags.push(d);
+            }
+        }
+        var details: u8[>..] = [];
+        format_agent_diagnostics(details, path, matching_diags);
+
+        out.append(issue.extension);
+        out.push('\0');
+        out.append(issue.directory);
+        out.push('\0');
+        out.append(issue.rule);
+        out.push('\0');
+        out.append(issue.message);
+        out.push('\0');
+        out.push(if issue.severity == RuleSeverity.Error { 'e' } else { 'w' });
+        out.push('\0');
+        format(out, issue.diagnostics);
+        out.push('\0');
+        format(out, details.len);
+        out.push('\0');
+        out.append(details);
+    }
+}
+
+fn read_agent_summary_field(data: const u8[:], pos: i64) -> u8[:], i64 {
+    var end = pos;
+    while end < data.len && data[end] != '\0' { end++; }
+    return data[pos..end], end + 1;
+}
+
+fn parse_agent_summary_count(value: const u8[:]) -> i32 {
+    var result: i32 = 0;
+    for c in value {
+        result = result * 10 + (c - '0');
+    }
+    return result;
+}
+
+fn parse_agent_summary_record(data: const u8[:], start_pos: i64) -> AgentIssueGroup, i64, i64, i64 {
+    var pos = start_pos;
+    let extension, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let directory, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let rule, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let message, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let severity_value, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let diagnostic_count, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let detail_length, next_pos = read_agent_summary_field(data, pos);
+    pos = next_pos;
+    let details_start = pos;
+    let details_len = parse_agent_summary_count(detail_length) as! i64;
+    let record_end = details_start + details_len;
+
+    var issue = AgentIssueGroup {
+        extension: [],
+        directory: [],
+        same_directory: true,
+        rule: [],
+        message: [],
+        severity: if severity_value[0] == 'e' { RuleSeverity.Error } else { RuleSeverity.Warn },
+        files: 1,
+        diagnostics: parse_agent_summary_count(diagnostic_count)
+    };
+    issue.extension.append(extension);
+    issue.directory.append(directory);
+    issue.rule.append(rule);
+    issue.message.append(message);
+    return issue, details_start, details_len, record_end;
+}
+
+fn merge_serialized_agent_issues(groups: AgentIssueGroup[>..]&, data: const u8[:]) {
+    var pos = 0;
+    while pos < data.len {
+        let issue, details_start, details_len, record_end = parse_agent_summary_record(data, pos);
+        merge_agent_file_issue(groups, issue);
+        pos = record_end;
+    }
+}
+
+fn format_single_file_agent_details(out: u8[>..]&, groups: AgentIssueGroup[>..]&, data: const u8[:]) {
+    var pos = 0;
+    while pos < data.len {
+        let issue, details_start, details_len, record_end = parse_agent_summary_record(data, pos);
+        var files = 0;
+        for group in groups {
+            if group.extension == issue.extension && group.rule == issue.rule && group.message == issue.message && group.severity == issue.severity {
+                files = group.files;
+                break;
+            }
+        }
+        if files == 1 {
+            out.append(data[details_start..details_start + details_len]);
+        }
+        pos = record_end;
+    }
+}
+
+fn format_agent_issue_groups(out: u8[>..]&, groups: AgentIssueGroup[>..]&) {
+    for group in groups {
+        if group.files < 2 { continue; }
+        let sev_str = match group.severity {
+            Error => "error",
+            _ => "warning"
+        };
+        let file_word = "files";
+        let diagnostic_word = if group.diagnostics == 1 { "diagnostic" } else { "diagnostics" };
+        if group.same_directory {
+            out.append(group.directory);
+            out.push('*');
+            if group.extension != "<no-extension>" {
+                out.append(group.extension);
+            } else {
+                format(out, " (no extension)");
+            }
+        } else {
+            out.push('*');
+            if group.extension == "<no-extension>" {
+                format(out, " (no extension)");
+            } else {
+                out.append(group.extension);
+            }
+        }
+        format(out, ": ", group.files, " affected ", file_word, ", ", group.diagnostics, " ", diagnostic_word, ": ", sev_str, " spacelint(", group.rule, "): ", group.message, "\n");
+    }
+}
+
+fn format_agent_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnostic[>..]&) -> i32, i32 {
+    var warnings: i32 = 0;
+    var errors: i32 = 0;
+    var grouped: bool[>..] = [];
+    for d in diags {
+        grouped.push(false);
+        match d.severity {
+            Error => { errors++; },
+            _ => { warnings++; }
+        }
+    }
+
+    var idx = 0;
+    while idx < diags.len {
+        if grouped[idx] {
+            idx++;
+            continue;
+        }
+
+        let first = diags[idx];
+        var last_line = first.line;
+        var group_lines: i32[>..] = [];
+        group_lines.push(first.line);
+        grouped[idx] = true;
+        var scan_idx = idx + 1;
+        while scan_idx < diags.len {
+            let candidate = diags[scan_idx];
+            if candidate.rule == first.rule && candidate.message == first.message && candidate.severity == first.severity {
+                if candidate.line > last_line {
+                    group_lines.push(candidate.line);
+                    grouped[scan_idx] = true;
+                    last_line = candidate.line;
+                } else if candidate.line == last_line {
+                    grouped[scan_idx] = true;
+                }
+            }
+            scan_idx++;
+        }
+
+        if group_lines.len > 1 {
+            format_diagnostic_agent_ranges(out, file, group_lines, first.rule, first.message, first.severity);
+        } else {
+            format_diagnostic_agent(out, file, first.line, first.col, first.rule, first.message, first.severity);
+        }
+        idx++;
+    }
+    return warnings, errors;
 }
 
 fn get_num_digits(n: i32) -> i32 {

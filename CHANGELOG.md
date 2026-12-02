@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Performance optimizations for faster file processing and reduced runtime overhead.
 
+### Fixed
+
+- Indentation diagnostics and fixes now follow bracket nesting, configurable with the `indent` rule's `blocks` option.
+
 ## [0.2.1] - 2026-11-07
 
 ### Added

@@ -33,6 +33,8 @@ struct RuleOverride {
     indent_sev: RuleSeverity,
     has_indent_kind: bool,
     indent_kind: IndentRuleKind,
+    has_indent_blocks: bool,
+    indent_blocks: bool,
     globs: ParsedGlob[..16]
 }
 
@@ -42,6 +44,7 @@ struct RulesConfig {
     mixed_spaces_tabs_sev: RuleSeverity,
     indent_sev: RuleSeverity,
     indent_global: IndentRuleKind,
+    indent_blocks: bool,
     indent_exts: IndentExtOverride[..64],
     overrides: RuleOverride[..32]
 }
@@ -53,7 +56,8 @@ struct FileRules {
     carriage_return_sev: RuleSeverity,
     mixed_spaces_tabs_sev: RuleSeverity,
     indent_sev: RuleSeverity,
-    indent_kind: IndentRuleKind
+    indent_kind: IndentRuleKind,
+    indent_blocks: bool
 }
 
 struct Diagnostic {
@@ -72,6 +76,7 @@ fn default_rules_config() -> RulesConfig {
         mixed_spaces_tabs_sev: RuleSeverity.Warn,
         indent_sev: RuleSeverity.Warn,
         indent_global: IndentRuleKind.Tabs,
+        indent_blocks: true,
         indent_exts: [],
         overrides: []
     };
@@ -89,6 +94,8 @@ fn default_rule_override() -> RuleOverride {
         indent_sev: RuleSeverity.Warn,
         has_indent_kind: false,
         indent_kind: IndentRuleKind.Tabs,
+        has_indent_blocks: false,
+        indent_blocks: true,
         globs: []
     };
 }
@@ -174,6 +181,7 @@ fn resolve_file_rules(base_cfg: const RulesConfig&, file_path: const u8[:]) -> F
     var mixed_spaces_tabs_sev = base_cfg.mixed_spaces_tabs_sev;
     var indent_sev = base_cfg.indent_sev;
     var indent_global = base_cfg.indent_global;
+    var indent_blocks = base_cfg.indent_blocks;
 
     if base_cfg.overrides.len > 0 {
         var norm_f: u8[>..] = [];
@@ -204,6 +212,9 @@ fn resolve_file_rules(base_cfg: const RulesConfig&, file_path: const u8[:]) -> F
                 if ov.has_indent_kind {
                     indent_global = ov.indent_kind;
                 }
+                if ov.has_indent_blocks {
+                    indent_blocks = ov.indent_blocks;
+                }
             }
         }
     }
@@ -223,7 +234,8 @@ fn resolve_file_rules(base_cfg: const RulesConfig&, file_path: const u8[:]) -> F
         carriage_return_sev: carriage_return_sev,
         mixed_spaces_tabs_sev: mixed_spaces_tabs_sev,
         indent_sev: indent_sev,
-        indent_kind: indent_kind
+        indent_kind: indent_kind,
+        indent_blocks: indent_blocks
     };
 }
 

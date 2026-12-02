@@ -10,6 +10,7 @@ import json
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPACELINT_BIN = os.path.join(ROOT_DIR, "spacelint")
 FIXTURES_DIR = os.path.join(ROOT_DIR, "tests", "fixtures")
+PTY_AVAILABLE = os.name != "nt"
 
 def run_cmd(cmd, input_data=None, env=None):
     proc = subprocess.run(
@@ -142,7 +143,7 @@ def test_obscure_edge_cases():
     assert "Finished" in out and "Found" not in out, f"Should have 0 warnings for JSDoc, got:\n{out}"
 
     # 3. Triple-quote multiline string containing single quotes and double quotes
-    with tempfile.NamedTemporaryFile("w+", suffix=".py", delete=False) as tf:
+    with tempfile.NamedTemporaryFile("w+", suffix=".py", delete=False, newline="") as tf:
         tf.write('"""\nInside multiline string with \'single\' and "double" quote.\n# not a comment\n"""\n')
         tf_name = tf.name
     try:
@@ -156,7 +157,7 @@ def test_obscure_edge_cases():
     long_name = "test_very_long_file_name_exceeding_sixty_four_characters_for_safety_check.py"
     with tempfile.TemporaryDirectory() as td:
         fpath = os.path.join(td, long_name)
-        with open(fpath, "w") as f:
+        with open(fpath, "w", newline="") as f:
             f.write('print("OK")\n')
         code, out, _ = run_cmd([SPACELINT_BIN, fpath])
         assert code == 0
@@ -174,6 +175,197 @@ def test_piping_and_fix():
     lines = out.split("\n")
     assert lines[0] == "const a = 1;"
     assert lines[1] == "\tconst b = 2;"
+
+    # JSON tabs should reflect bracket nesting, not fixed-size space conversion.
+    json_input = (
+        '{\n'
+        '  "outer": {\n'
+        '    "items": [\n'
+        '      {\n'
+        '        "value": "{ [ ] }"\n'
+        '      }\n'
+        '    ]\n'
+        '  }\n'
+        '}\n'
+    )
+    json_bad_indent = '{\n\t"outer": {\n\t"items": []\n\t}\n}\n'
+    with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False, newline="") as tf:
+        tf.write(json_bad_indent)
+        json_path = tf.name
+
+    try:
+        code, out, err = run_cmd([SPACELINT_BIN, "-C", "indent=tabs", json_path])
+        assert code == 0, f"JSON indentation lint failed: {err}"
+        assert "Indentation does not match JSON nesting depth" in out, (
+            f"Expected JSON nesting indentation warning, got:\n{out}"
+        )
+
+        code, out, err = run_cmd([
+            SPACELINT_BIN, "-C", 'indent=["warn","tabs",{"blocks":"off"}]',
+            "-f", "agent", json_path
+        ])
+        assert code == 0, f"Disabling JSON nesting checks failed: {err}"
+        assert out == "", f"JSON nesting should be disabled: {out!r}"
+
+        with open(json_path, "w", newline="") as f:
+            f.write(json_input)
+        code, out, err = run_cmd([SPACELINT_BIN, "--fix", "-C", "indent=tabs", json_path])
+        assert code == 0, f"JSON tab indentation fix failed: {err}"
+        with open(json_path, "r", newline="") as f:
+            fixed_json = f.read()
+        assert fixed_json == (
+            '{\n'
+            '\t"outer": {\n'
+            '\t\t"items": [\n'
+            '\t\t\t{\n'
+            '\t\t\t\t"value": "{ [ ] }"\n'
+            '\t\t\t}\n'
+            '\t\t]\n'
+            '\t}\n'
+            '}\n'
+        ), f"Unexpected JSON tab indentation: {fixed_json!r}"
+    finally:
+        os.remove(json_path)
+
+    brace_indent_cases = [
+        (
+            ".c",
+            'int main() {\n'
+            '  const char* braces = "} {";\n'
+            '  /* } { */\n'
+            '  if (1) {\n'
+            '  return 0;\n'
+            '  }\n'
+            '}\n',
+            'int main() {\n'
+            '  const char* braces = "} {";\n'
+            '  /* } { */\n'
+            '  if (1) {\n'
+            '    return 0;\n'
+            '  }\n'
+            '}\n'
+        ),
+        (
+            ".js",
+            'function main() {\n'
+            '  const braces = "} {";\n'
+            '  // } {\n'
+            '  if (true) {\n'
+            '  return braces;\n'
+            '  }\n'
+            '}\n',
+            'function main() {\n'
+            '  const braces = "} {";\n'
+            '  // } {\n'
+            '  if (true) {\n'
+            '    return braces;\n'
+            '  }\n'
+            '}\n'
+        )
+    ]
+
+    for suffix, bad_indent, fixed_indent in brace_indent_cases:
+        with tempfile.NamedTemporaryFile("w+", suffix=suffix, delete=False, newline="") as tf:
+            tf.write(bad_indent)
+            code_path = tf.name
+
+        try:
+            code, out, err = run_cmd([
+                SPACELINT_BIN, "-C", "indent=2", "-f", "agent", code_path
+            ])
+            assert code == 0, f"Brace nesting lint failed for {suffix}: {err}"
+            assert out == (
+                f"{code_path}:5:1: warning spacelint(indent): "
+                "Indentation does not match block nesting depth\n"
+            ), f"Unexpected brace nesting diagnostics for {suffix}: {out!r}"
+
+            code, _, err = run_cmd([
+                SPACELINT_BIN, "--fix", "-C", "indent=2", code_path
+            ])
+            assert code == 0, f"Brace nesting fix failed for {suffix}: {err}"
+            with open(code_path, "r", newline="") as f:
+                fixed_code = f.read()
+            assert fixed_code == fixed_indent, (
+                f"Unexpected brace nesting fix for {suffix}: {fixed_code!r}"
+            )
+        finally:
+            os.remove(code_path)
+
+    bracket_indent = (
+        "const values = call(\n"
+        "  make[\n"
+        "  item\n"
+        "  ]\n"
+        ");\n"
+    )
+    with tempfile.NamedTemporaryFile("w+", suffix=".js", delete=False, newline="") as tf:
+        tf.write(bracket_indent)
+        bracket_path = tf.name
+
+    try:
+        blocks_on = 'indent=["warn",2,{"blocks":"on"}]'
+        code, out, err = run_cmd([
+            SPACELINT_BIN, "-C", blocks_on, "-f", "agent", bracket_path
+        ])
+        assert code == 0, f"Bracket nesting lint failed: {err}"
+        assert out == (
+            f"{bracket_path}:3:1: warning spacelint(indent): "
+            "Indentation does not match block nesting depth\n"
+        ), f"Unexpected bracket nesting diagnostics: {out!r}"
+
+        code, out, err = run_cmd([
+            SPACELINT_BIN, "-C", 'indent=["warn",2,{"blocks":"off"}]',
+            "-f", "agent", bracket_path
+        ])
+        assert code == 0, f"Disabling block nesting failed: {err}"
+        assert out == "", f"Block nesting should be disabled: {out!r}"
+
+        code, _, err = run_cmd([
+            SPACELINT_BIN, "--fix", "-C", 'indent=["warn",2,{"blocks":"off"}]',
+            bracket_path
+        ])
+        assert code == 0, f"Disabled block nesting fix failed: {err}"
+        with open(bracket_path, "r", newline="") as f:
+            unchanged_brackets = f.read()
+        assert unchanged_brackets == bracket_indent, (
+            f"Disabled block nesting should not rewrite code: {unchanged_brackets!r}"
+        )
+
+        code, _, err = run_cmd([
+            SPACELINT_BIN, "--fix", "-C", blocks_on, bracket_path
+        ])
+        assert code == 0, f"Bracket nesting fix failed: {err}"
+        with open(bracket_path, "r", newline="") as f:
+            fixed_brackets = f.read()
+        assert fixed_brackets == bracket_indent.replace("  item\n", "    item\n"), (
+            f"Unexpected bracket nesting fix: {fixed_brackets!r}"
+        )
+    finally:
+        os.remove(bracket_path)
+
+    extern_c = (
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+        "\n"
+        "void ExecuteX86GameCall();\n"
+        "\n"
+        "#ifdef __cplusplus\n"
+        "}\n"
+        "#endif\n"
+    )
+    with tempfile.NamedTemporaryFile("w+", suffix=".hpp", delete=False, newline="") as tf:
+        tf.write(extern_c)
+        header_path = tf.name
+
+    try:
+        code, out, err = run_cmd([
+            SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent", header_path
+        ])
+        assert code == 0, f"Conditional extern-C block should not trigger nesting warnings: {err}"
+        assert out == "", f"Unexpected extern-C nesting diagnostics: {out!r}"
+    finally:
+        os.remove(header_path)
 
     print("  Piping and --fix tests passed!")
 
@@ -387,24 +579,30 @@ def test_config_overrides():
         test_ts = os.path.join(tests_dir, "app.test.ts")
         guide_md = os.path.join(docs_dir, "guide.md")
 
-        # app.ts: space indented (2 spaces), trailing spaces
-        with open(app_ts, "w") as f:
-            f.write("  const a = 1; \n")
+        # app.ts: the file override disables block nesting but keeps base indentation checks.
+        with open(app_ts, "w", newline="") as f:
+            f.write(
+                "function main() {\n"
+                "  if (true) {\n"
+                "  work(); \n"
+                "  }\n"
+                "}\n"
+            )
 
         # legacy.js: tab indented, no trailing spaces
-        with open(legacy_js, "w") as f:
+        with open(legacy_js, "w", newline="") as f:
             f.write("\tconst b = 2;\n")
 
         # build.js: trailing spaces
-        with open(build_js, "w") as f:
+        with open(build_js, "w", newline="") as f:
             f.write("const c = 3;  \n")
 
         # test.ts: mixed spaces and tabs
-        with open(test_ts, "w") as f:
+        with open(test_ts, "w", newline="") as f:
             f.write(" \tconst d = 4;\n")
 
         # guide.md: trailing spaces
-        with open(guide_md, "w") as f:
+        with open(guide_md, "w", newline="") as f:
             f.write("# Heading   \n")
 
         config = {
@@ -412,13 +610,13 @@ def test_config_overrides():
                 "correctness": "warn"
             },
             "rules": {
-                "indent": ["warn", "tabs"]
+                "indent": ["warn", "tabs", {"blocks": "on"}]
             },
             "overrides": [
                 {
                     "files": ["*.ts", "**/*.ts"],
                     "rules": {
-                        "indent": ["error", 2]
+                        "indent": ["error", 2, {"blocks": "off"}]
                     }
                 },
                 {
@@ -446,8 +644,8 @@ def test_config_overrides():
             json.dump(config, f)
 
         # 1. Test app.ts:
-        # *.ts override expects 2 spaces indentation (so 2 spaces is OK, not an indent warning)
-        # trailing spaces should be reported
+        # *.ts override keeps 2-space indentation and disables nesting checks.
+        # trailing spaces should still be reported.
         code, out, _ = run_cmd([SPACELINT_BIN, "-c", config_path, app_ts])
         assert code == 0
         assert "no-trailing-spaces" in out
@@ -522,6 +720,86 @@ def test_format_options():
     assert code == 0
     assert f"{sample_file}:2:16: warning spacelint(no-trailing-spaces): Trailing whitespace found\n" == out
 
+    with tempfile.NamedTemporaryFile("w+", suffix=".txt", delete=False, newline="") as tf:
+        tf.write("one   \ntwo\nthree  \nfour\nfive\t \n")
+        repeated_path = tf.name
+
+    try:
+        code, out, err = run_cmd([SPACELINT_BIN, "-f", "agent", repeated_path])
+        assert code == 0, f"Agent comma-separated ranges failed: {err}"
+        assert out == (
+            f"{repeated_path}:1,3,5: warning spacelint(no-trailing-spaces): "
+            "Trailing whitespace found\n"
+        ), f"Unexpected comma-separated agent ranges: {out!r}"
+    finally:
+        os.remove(repeated_path)
+
+    # Consecutive identical diagnostics are grouped into a line range.
+    json_input = '{\n\t"outer": {\n\t"items": [\n\t"value"\n\t]\n\t}\n}\n'
+    with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False, newline="") as tf:
+        tf.write(json_input)
+        json_path = tf.name
+
+    try:
+        code, out, err = run_cmd([SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent", json_path])
+        assert code == 0, f"Agent range formatting failed: {err}"
+        assert out == (
+            f"{json_path}:3-5: warning spacelint(indent): "
+            "Indentation does not match JSON nesting depth\n"
+        ), f"Unexpected grouped agent output: {out!r}"
+
+        # Range grouping must not reduce the underlying warning count.
+        code, _, err = run_cmd([
+            SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent",
+            "--max-warnings", "2", json_path
+        ])
+        assert code == 1, f"Expected three underlying warnings to exceed the limit: {err}"
+    finally:
+        os.remove(json_path)
+
+    crlf_input = '{\r\n  "outer": {\r\n    "inner": 1\r\n  }\r\n}\r\n'
+    with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False, newline="") as tf:
+        tf.write(crlf_input)
+        json_path = tf.name
+
+    try:
+        code, out, err = run_cmd([SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent", json_path])
+        assert code == 0, f"Agent grouping across interleaved diagnostics failed: {err}"
+        assert out == (
+            f"{json_path}:1-5: warning spacelint(no-carriage-return): "
+            "Unexpected carriage return found at end of line\n"
+            f"{json_path}:2-4: warning spacelint(indent): Expected tab indentation but found spaces\n"
+        ), f"Unexpected grouped CRLF output: {out!r}"
+    finally:
+        os.remove(json_path)
+
+    with tempfile.TemporaryDirectory() as td:
+        json_paths = [
+            os.path.join(td, "first.json"),
+            os.path.join(td, "second.json")
+        ]
+        js_path = os.path.join(td, "sample.js")
+        with open(json_paths[0], "w", newline="") as f:
+            f.write('{\n  "item": 1\n}\n')
+        with open(json_paths[1], "w", newline="") as f:
+            f.write('{\n  "other": 2\n}\n')
+        with open(js_path, "w", newline="") as f:
+            f.write("  const value = 1;\n")
+
+        files = json_paths + [js_path]
+        code, out, err = run_cmd([SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent"] + files)
+        assert code == 0, f"Agent file-type summary failed: {err}"
+        assert out == (
+            f"{td}{os.sep}*.json: 2 affected files, 2 diagnostics: warning spacelint(indent): Expected tab indentation but found spaces\n"
+            f"{js_path}:1:1: warning spacelint(indent): Expected tab indentation but found spaces\n"
+        ), f"Unexpected grouped file-type output: {out!r}"
+
+        code, _, err = run_cmd([
+            SPACELINT_BIN, "-C", "indent=tabs", "-f", "agent",
+            "--max-warnings", "2"
+        ] + files)
+        assert code == 1, f"Expected the three underlying warnings to exceed the limit: {err}"
+
     # 2. -f stylish (piped: no ANSI by default due to TTY detection)
     code, out, _ = run_cmd([SPACELINT_BIN, "-f", "stylish", sample_file])
     assert code == 0, f"-f stylish failed: code={code}"
@@ -529,10 +807,11 @@ def test_format_options():
     clean_out = strip_ansi(out)
     assert "✖ 1 problem (0 errors, 1 warning)" in clean_out
 
-    # In TTY / PTY mode, stylish outputs ANSI escape sequences
-    code_pty, out_pty = run_cmd_pty([SPACELINT_BIN, "-f", "stylish", sample_file])
-    assert code_pty == 0
-    assert f"\x1b[4m{sample_file}\x1b[0m" in out_pty
+    if PTY_AVAILABLE:
+        # In TTY / PTY mode, stylish outputs ANSI escape sequences
+        code_pty, out_pty = run_cmd_pty([SPACELINT_BIN, "-f", "stylish", sample_file])
+        assert code_pty == 0
+        assert f"\x1b[4m{sample_file}\x1b[0m" in out_pty
 
     # Test stylish with error severity
     code, out, _ = run_cmd([SPACELINT_BIN, "-f", "stylish", "-D", "no-trailing-spaces", sample_file])
@@ -557,11 +836,12 @@ def test_format_options():
     clean_out = strip_ansi(out)
     assert "Found 1 warning on 1 file" in clean_out
 
-    # In TTY / PTY mode, default format outputs ANSI escape sequences
-    code_pty, out_pty = run_cmd_pty([SPACELINT_BIN, "-f", "default", sample_file])
-    assert code_pty == 0
-    assert f"\x1b[1m\x1b[34m{sample_file}\x1b[0m" in out_pty
-    assert "\x1b[35m" in out_pty
+    if PTY_AVAILABLE:
+        # In TTY / PTY mode, default format outputs ANSI escape sequences
+        code_pty, out_pty = run_cmd_pty([SPACELINT_BIN, "-f", "default", sample_file])
+        assert code_pty == 0
+        assert f"\x1b[1m\x1b[34m{sample_file}\x1b[0m" in out_pty
+        assert "\x1b[35m" in out_pty
 
     # Test --format=default
     code, out, _ = run_cmd([SPACELINT_BIN, "--format=default", sample_file])
@@ -704,7 +984,7 @@ def test_init_command_and_schema():
 
         # 5. Linting using created .spacelintrc.json
         test_file = os.path.join(td, "sample.js")
-        with open(test_file, "w") as f:
+        with open(test_file, "w", newline="") as f:
             f.write("var x = 10;   \n")
         proc3 = subprocess.run(
             [SPACELINT_BIN, "-c", ".spacelintrc.json", "sample.js"],
@@ -734,6 +1014,10 @@ def test_tty_and_color_detection():
     code, out, _ = run_cmd([SPACELINT_BIN, "--help"])
     assert code == 0
     assert "\x1b[" not in out
+
+    if not PTY_AVAILABLE:
+        print("  PTY-only color detection checks skipped on Windows.")
+        return
 
     # 2. PTY execution (simulated TTY) SHOULD contain ANSI escape codes when no disabling flags/vars
     code, out = run_cmd_pty([SPACELINT_BIN, "-f", "default", sample_file])
@@ -775,6 +1059,8 @@ def test_tty_and_color_detection():
 
     # If NO_COLOR is set to empty string (""), color MUST NOT be disabled (per no-color.org)
     env_no_color_empty = dict(os.environ, NO_COLOR="")
+    if os.name == "nt":
+        env_no_color_empty.setdefault("WT_SESSION", "spacelint-test")
     code, out = run_cmd_pty([SPACELINT_BIN, "-f", "default", sample_file], env=env_no_color_empty)
     assert code == 0
     assert "\x1b[" in out, "NO_COLOR='' should NOT disable ANSI colors in PTY"
