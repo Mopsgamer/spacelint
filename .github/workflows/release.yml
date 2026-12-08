@@ -38,17 +38,25 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler
         run: |
-          GOOSE_VERSION="v2026.3"
+          GOOSE_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])')
           DOWNLOAD_URL="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz"
           echo "Downloading Goose from ${DOWNLOAD_URL}..."
           curl -sSL -o goose_pkg.tar.gz "${DOWNLOAD_URL}"
-          sudo mkdir -p /opt/goose
-          sudo tar -xzf goose_pkg.tar.gz -C /opt/goose --strip-components=1
-          sudo ln -sf /opt/goose/goose /usr/local/bin/goose
-          echo "GOOSE_STDLIB=/opt/goose/stdlib" >> "$GITHUB_ENV"
-          goose version
+          mkdir -p /tmp/goose-install/bin
+          tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
+          chmod +x /tmp/goose-install/bin/goose
+          mise trust
+          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
+          echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
+          mise exec -- goose version
 
       - name: Build spacelint (linux-x64)
         run: |
@@ -77,16 +85,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler (x86_64) & aarch64 cross toolchain
         run: |
-          GOOSE_VERSION="v2026.3"
+          GOOSE_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])')
           DOWNLOAD_URL="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-linux-x64.tar.gz"
           curl -sSL -o goose_pkg.tar.gz "${DOWNLOAD_URL}"
-          sudo mkdir -p /opt/goose
-          sudo tar -xzf goose_pkg.tar.gz -C /opt/goose --strip-components=1
-          sudo ln -sf /opt/goose/goose /usr/local/bin/goose
-          echo "GOOSE_STDLIB=/opt/goose/stdlib" >> "$GITHUB_ENV"
-          goose version
+          mkdir -p /tmp/goose-install/bin
+          tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
+          chmod +x /tmp/goose-install/bin/goose
+          mise trust
+          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
+          echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
+          mise exec -- goose version
           sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Cross-compile spacelint for linux-arm64
@@ -113,16 +129,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler
         run: |
-          GOOSE_VERSION="v2026.3"
+          GOOSE_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])')
           DOWNLOAD_URL="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-x64.tar.gz"
           curl -sSL -o goose_pkg.tar.gz "${DOWNLOAD_URL}"
-          sudo mkdir -p /opt/goose
-          sudo tar -xzf goose_pkg.tar.gz -C /opt/goose --strip-components=1
-          sudo ln -sf /opt/goose/goose /usr/local/bin/goose
-          echo "GOOSE_STDLIB=/opt/goose/stdlib" >> "$GITHUB_ENV"
-          goose version
+          mkdir -p /tmp/goose-install/bin
+          tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
+          chmod +x /tmp/goose-install/bin/goose
+          mise trust
+          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
+          echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
+          mise exec -- goose version
 
       - name: Build spacelint (darwin-x64)
         run: |
@@ -148,16 +172,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler
         run: |
-          GOOSE_VERSION="v2026.3"
+          GOOSE_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])')
           DOWNLOAD_URL="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-macos-arm64.tar.gz"
           curl -sSL -o goose_pkg.tar.gz "${DOWNLOAD_URL}"
-          sudo mkdir -p /opt/goose
-          sudo tar -xzf goose_pkg.tar.gz -C /opt/goose --strip-components=1
-          sudo ln -sf /opt/goose/goose /usr/local/bin/goose
-          echo "GOOSE_STDLIB=/opt/goose/stdlib" >> "$GITHUB_ENV"
-          goose version
+          mkdir -p /tmp/goose-install/bin
+          tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
+          chmod +x /tmp/goose-install/bin/goose
+          mise trust
+          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
+          echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
+          mise exec -- goose version
 
       - name: Build spacelint (darwin-arm64)
         run: |
@@ -183,14 +215,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler
         shell: pwsh
         run: |
-          $GOOSE_VERSION = "v2026.3"
+          $GOOSE_VERSION = python -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])'
           $DOWNLOAD_URL = "https://github.com/aardappel/goose/releases/download/$GOOSE_VERSION/goose-$GOOSE_VERSION-windows-x64.zip"
           Write-Host "Downloading Goose from $DOWNLOAD_URL..."
           Invoke-WebRequest -Uri $DOWNLOAD_URL -OutFile goose_pkg.zip
-          $targetDir = "$HOME\goose"
+          $installRoot = "$HOME\goose-install"
+          $targetDir = "$installRoot\bin"
           New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
           Expand-Archive -Path goose_pkg.zip -DestinationPath $targetDir
           # If archive contains a top-level folder, ensure stdlib and goose.exe are accessible
@@ -199,9 +237,11 @@ jobs:
             $innerDir = $inner.DirectoryName
             Copy-Item "$innerDir\*" -Destination $targetDir -Recurse -Force
           }
+          mise trust
+          mise link goose "$GOOSE_VERSION" "$installRoot"
           Add-Content $env:GITHUB_PATH "$targetDir"
           Add-Content $env:GITHUB_ENV "GOOSE_STDLIB=$targetDir\stdlib"
-          & "$targetDir\goose.exe" version
+          mise exec -- goose version
 
       - name: Build spacelint (windows-x64)
         shell: bash
@@ -227,14 +267,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
       - name: Install Goose Compiler
         shell: pwsh
         run: |
-          $GOOSE_VERSION = "v2026.3"
+          $GOOSE_VERSION = python -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["goose"])'
           $DOWNLOAD_URL = "https://github.com/aardappel/goose/releases/download/$GOOSE_VERSION/goose-$GOOSE_VERSION-windows-x64.zip"
           Write-Host "Downloading Goose from $DOWNLOAD_URL..."
           Invoke-WebRequest -Uri $DOWNLOAD_URL -OutFile goose_pkg.zip
-          $targetDir = "$HOME\goose"
+          $installRoot = "$HOME\goose-install"
+          $targetDir = "$installRoot\bin"
           New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
           Expand-Archive -Path goose_pkg.zip -DestinationPath $targetDir
           if (-not (Test-Path "$targetDir\goose.exe")) {
@@ -242,9 +288,11 @@ jobs:
             $innerDir = $inner.DirectoryName
             Copy-Item "$innerDir\*" -Destination $targetDir -Recurse -Force
           }
+          mise trust
+          mise link goose "$GOOSE_VERSION" "$installRoot"
           Add-Content $env:GITHUB_PATH "$targetDir"
           Add-Content $env:GITHUB_ENV "GOOSE_STDLIB=$targetDir\stdlib"
-          & "$targetDir\goose.exe" version
+          mise exec -- goose version
 
       - name: Build spacelint (windows-arm64)
         shell: cmd
