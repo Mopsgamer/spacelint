@@ -69,6 +69,38 @@ struct Diagnostic {
     severity: RuleSeverity
 }
 
+// Real per-rule timings for one file, filled only when the `timings`
+// subcommand asks for them. The line scanner itself is shared by every rule,
+// so its cost is reported separately instead of being divided evenly (which
+// is what the old implementation pretended to measure).
+struct RuleTimings {
+    trailing_ns: i64,
+    carriage_ns: i64,
+    mixed_ns: i64,
+    indent_ns: i64,
+    scanner_ns: i64,
+    trailing_calls: i64,
+    carriage_calls: i64,
+    mixed_calls: i64,
+    indent_calls: i64,
+    scanner_calls: i64
+}
+
+fn zero_rule_timings() -> RuleTimings {
+    return RuleTimings {
+        trailing_ns: 0,
+        carriage_ns: 0,
+        mixed_ns: 0,
+        indent_ns: 0,
+        scanner_ns: 0,
+        trailing_calls: 0,
+        carriage_calls: 0,
+        mixed_calls: 0,
+        indent_calls: 0,
+        scanner_calls: 0
+    };
+}
+
 fn default_rules_config() -> RulesConfig {
     return RulesConfig {
         trailing_spaces_sev: RuleSeverity.Warn,

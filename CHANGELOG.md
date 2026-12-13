@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Line scanning derives each file's language profile once and skips comment/string dispatch for bytes that cannot start one.
+- Diagnostics reference source lines in place instead of copying them, and the `files` subcommand batches its output.
+
+### Fixed
+
+- `timings` now reports real per-rule and shared-scanner measurements instead of splitting each file's total four ways.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
