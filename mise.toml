@@ -1,2 +1,5 @@
+[tool_alias]
+goose = "github:aardappel/goose"
+
 [tools]
 goose = "v2026.6"
