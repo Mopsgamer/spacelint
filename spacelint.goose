@@ -1107,16 +1107,16 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool) {
         file_bytes.clear();
         if !read_file(job.path, file_bytes) {
             qput(LintResult {
-                idx: job.idx, status: 1, modified: false,
-                warnings: 0, errors: 0, output: []
+                    idx: job.idx, status: 1, modified: false,
+                    warnings: 0, errors: 0, output: []
             });
             continue;
         }
 
         if is_binary(file_bytes) {
             qput(LintResult {
-                idx: job.idx, status: 2, modified: false,
-                warnings: 0, errors: 0, output: []
+                    idx: job.idx, status: 2, modified: false,
+                    warnings: 0, errors: 0, output: []
             });
             continue;
         }
@@ -1131,8 +1131,8 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool) {
                 write_file(job.path, fixed_buf);
             }
             qput(LintResult {
-                idx: job.idx, status: 0, modified: modified,
-                warnings: 0, errors: 0, output: []
+                    idx: job.idx, status: 0, modified: modified,
+                    warnings: 0, errors: 0, output: []
             });
         } else {
             var out: u8[>..] = [];
@@ -1146,9 +1146,9 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool) {
                 warnings, errors = format_file_diagnostics(out, job.path, file_bytes, diags, fmt);
             }
             qput(LintResult {
-                idx: job.idx, status: 0, modified: modified,
-                warnings: warnings, errors: errors,
-                output: copy(out)
+                    idx: job.idx, status: 0, modified: modified,
+                    warnings: warnings, errors: errors,
+                    output: copy(out)
             });
         }
     }
