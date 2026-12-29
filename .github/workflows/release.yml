@@ -39,7 +39,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -53,7 +53,7 @@ jobs:
           tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
           chmod +x /tmp/goose-install/bin/goose
           mise trust
-          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          mise link -f "goose@${GOOSE_VERSION}" /tmp/goose-install
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
@@ -88,7 +88,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -101,7 +101,7 @@ jobs:
           tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
           chmod +x /tmp/goose-install/bin/goose
           mise trust
-          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          mise link -f "goose@${GOOSE_VERSION}" /tmp/goose-install
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
@@ -135,7 +135,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -148,7 +148,7 @@ jobs:
           tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
           chmod +x /tmp/goose-install/bin/goose
           mise trust
-          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          mise link -f "goose@${GOOSE_VERSION}" /tmp/goose-install
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
@@ -180,7 +180,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -193,7 +193,7 @@ jobs:
           tar -xzf goose_pkg.tar.gz -C /tmp/goose-install/bin --strip-components=1
           chmod +x /tmp/goose-install/bin/goose
           mise trust
-          mise link goose "${GOOSE_VERSION}" /tmp/goose-install
+          mise link -f "goose@${GOOSE_VERSION}" /tmp/goose-install
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
@@ -225,7 +225,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -247,7 +247,7 @@ jobs:
             Copy-Item "$innerDir\*" -Destination $targetDir -Recurse -Force
           }
           mise trust
-          mise link goose "$GOOSE_VERSION" "$installRoot"
+          mise link -f "goose@$GOOSE_VERSION" "$installRoot"
           Add-Content $env:GITHUB_PATH "$targetDir"
           Add-Content $env:GITHUB_ENV "GOOSE_STDLIB=$targetDir\stdlib"
           mise exec -- goose version
@@ -279,7 +279,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Mise
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           install: false
 
@@ -300,7 +300,7 @@ jobs:
             Copy-Item "$innerDir\*" -Destination $targetDir -Recurse -Force
           }
           mise trust
-          mise link goose "$GOOSE_VERSION" "$installRoot"
+          mise link -f "goose@$GOOSE_VERSION" "$installRoot"
           Add-Content $env:GITHUB_PATH "$targetDir"
           Add-Content $env:GITHUB_ENV "GOOSE_STDLIB=$targetDir\stdlib"
           mise exec -- goose version
