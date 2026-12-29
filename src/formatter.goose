@@ -21,12 +21,58 @@ fn c_cyan() -> const u8[:] { if color_enabled { return "\x1b[36m"; } return ""; 
 fn c_blue() -> const u8[:] { if color_enabled { return "\x1b[34m"; } return ""; }
 fn c_magenta() -> const u8[:] { if color_enabled { return "\x1b[35m"; } return ""; }
 
-fn append_spaces(out: u8[>..]&, count: i32) {
-    var i = 0;
-    while i < count {
-        out.push(' ');
-        i++;
+inline fn append_spaces(out: u8[>..]&, count: i32) {
+    if count <= 0 { return; }
+    let spaces: const u8[:] = "                ";
+    var left = count;
+    while left >= 16 {
+        out.append(spaces);
+        left -= 16;
     }
+    if left > 0 {
+        out.append(spaces[0..left as! i64]);
+    }
+}
+
+const DIGIT_PAIRS: const u8[:] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+
+inline fn append_i32(out: u8[>..]&, value: i32) {
+    if value == 0 {
+        out.push('0');
+        return;
+    }
+    if value > 0 && value < 10 {
+        out.push('0' + (value as! u8));
+        return;
+    }
+    var v = value;
+    if v < 0 {
+        v = -v;
+    }
+    var digits: u8[..12] = [];
+    while v >= 100 {
+        let rem = (v % 100) as! i64;
+        v = v / 100;
+        digits.push(DIGIT_PAIRS[rem * 2 + 1]);
+        digits.push(DIGIT_PAIRS[rem * 2]);
+    }
+    if v >= 10 {
+        let rem = (v * 2) as! i64;
+        digits.push(DIGIT_PAIRS[rem + 1]);
+        digits.push(DIGIT_PAIRS[rem]);
+    } else if v > 0 {
+        digits.push('0' + (v as! u8));
+    }
+    if value < 0 {
+        digits.push('-');
+    }
+    var ordered: u8[..12] = [];
+    var i = digits.len - 1;
+    while i >= 0 {
+        ordered.push(digits[i]);
+        i--;
+    }
+    out.append(ordered);
 }
 
 fn print_rules() {
@@ -50,27 +96,24 @@ fn print_rules() {
     write_stdout(out);
 }
 
-fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, end_col: i32, rule: const u8[:], msg: const u8[:], line_content: const u8[:], sev: RuleSeverity) {
-    let num_len = get_num_digits(line_num);
-    let gutter_w = if num_len > 3 { num_len } else { 3 };
-
-    // Header: "  ⚠ spacelint(rule): msg" or "  ✖ spacelint(rule): msg"
-    match sev {
-        Error => {
-            format(out, "\n  ", c_red(), c_bold(), "✖ ", c_reset(), c_bold(), "spacelint(", c_reset(), c_dim(), rule, c_reset(), c_bold(), "): ", c_reset(), msg, "\n");
-        },
-        _ => {
-            format(out, "\n  ", c_gold(), c_bold(), "⚠ ", c_reset(), c_bold(), "spacelint(", c_reset(), c_dim(), rule, c_reset(), c_bold(), "): ", c_reset(), msg, "\n");
+inline fn append_diagnostic_content(out: u8[>..]&, line_content: const u8[:], col: i32, end_col: i32) -> i32, i32 {
+    var has_tab = false;
+    var ti = 0;
+    while ti < line_content.len {
+        if line_content[ti] == '\t' {
+            has_tab = true;
+            break;
         }
+        ti++;
     }
 
-    // Top border: e.g. "   ╭─[" aligning ╭ with │
-    append_spaces(out, gutter_w + 1);
-    format(out, "╭─[", c_reset(), c_bold(), c_blue(), file, c_reset(), ":", line_num, ":", col, "]", "\n");
-
-    // Content line: " 1 │ ..." with tabs expanded for visual alignment
-    append_spaces(out, gutter_w - num_len);
-    format(out, c_dim(), line_num, c_reset(), " │ ");
+    var vis_col = col;
+    var vis_end = end_col;
+    if !has_tab {
+        out.append(line_content);
+        out.push('\n');
+        return vis_col, vis_end;
+    }
 
     var visual_col_at_char: i32[>..] = [];
     var cur_vis_col: i32 = 1;
@@ -96,13 +139,6 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
     visual_col_at_char.push(cur_vis_col);
     out.push('\n');
 
-    // Underline marker: e.g. "   · " aligning · with │
-    append_spaces(out, gutter_w + 1);
-    format(out, "· ", c_magenta());
-
-    // Determine visual start and end columns for the caret underline
-    var vis_col = 1;
-    var vis_end = 2;
     let col_idx = col - 1;
     if col_idx >= 0 && col_idx < visual_col_at_char.len {
         vis_col = visual_col_at_char[col_idx];
@@ -116,21 +152,139 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
     } else {
         vis_end = if end_col > col { vis_col + (end_col - col) } else { vis_col + 1 };
     }
+    return vis_col, vis_end;
+}
 
-    append_spaces(out, (vis_col - 1) as! i32);
+inline fn append_underline(out: u8[>..]&, gutter_w: i32, vis_col: i32, vis_end: i32) {
+    append_spaces(out, gutter_w + 1);
+    out.append("· ");
+    append_spaces(out, vis_col - 1);
     let underline_len = if vis_end > vis_col { vis_end - vis_col } else { 1 };
-    var j = 0;
-    while j < underline_len {
-        // UTF-8 string for '─' (U+2500)
-        format(out, "─");
-        j++;
+    let dashes: const u8[:] = "────────────────────────────────";
+    var left = underline_len;
+    while left > 0 {
+        let take = if left > 16 { 16 } else { left };
+        out.append(dashes[0..(take as! i64) * 3]);
+        left -= take;
+    }
+}
+
+inline fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, end_col: i32, rule: const u8[:], msg: const u8[:], line_content: const u8[:], sev: RuleSeverity) {
+    let num_len = get_num_digits(line_num);
+    let gutter_w = if num_len > 3 { num_len } else { 3 };
+
+    if !color_enabled {
+        out.append("\n  ");
+        match sev {
+            Error => { out.append("✖ spacelint("); },
+            _ => { out.append("⚠ spacelint("); }
+        }
+        out.append(rule);
+        out.append("): ");
+        out.append(msg);
+        out.push('\n');
+
+        append_spaces(out, gutter_w + 1);
+        out.append("╭─[");
+        out.append(file);
+        out.push(':');
+        append_i32(out, line_num);
+        out.push(':');
+        append_i32(out, col);
+        out.append("]\n");
+
+        append_spaces(out, gutter_w - num_len);
+        append_i32(out, line_num);
+        out.append(" │ ");
+        let vis_col, vis_end = append_diagnostic_content(out, line_content, col, end_col);
+
+        append_underline(out, gutter_w, vis_col, vis_end);
+        out.push('\n');
+
+        append_spaces(out, gutter_w + 1);
+        out.append("╰────\n");
+        return;
     }
 
-    format(out, c_reset(), "\n");
+    let reset = c_reset();
+    let bold = c_bold();
+    let dim = c_dim();
+    let red = c_red();
+    let gold = c_gold();
+    let blue = c_blue();
+    let magenta = c_magenta();
+
+    // Header: "  ⚠ spacelint(rule): msg" or "  ✖ spacelint(rule): msg"
+    out.append("\n  ");
+    match sev {
+        Error => {
+            out.append(red);
+            out.append(bold);
+            out.append("✖ ");
+        },
+        _ => {
+            out.append(gold);
+            out.append(bold);
+            out.append("⚠ ");
+        }
+    }
+    out.append(reset);
+    out.append(bold);
+    out.append("spacelint(");
+    out.append(reset);
+    out.append(dim);
+    out.append(rule);
+    out.append(reset);
+    out.append(bold);
+    out.append("): ");
+    out.append(reset);
+    out.append(msg);
+    out.push('\n');
+
+    // Top border: e.g. "   ╭─[" aligning ╭ with │
+    append_spaces(out, gutter_w + 1);
+    out.append("╭─[");
+    out.append(reset);
+    out.append(bold);
+    out.append(blue);
+    out.append(file);
+    out.append(reset);
+    out.push(':');
+    append_i32(out, line_num);
+    out.push(':');
+    append_i32(out, col);
+    out.push(']');
+    out.push('\n');
+
+    // Content line: " 1 │ ..." with tabs expanded for visual alignment
+    append_spaces(out, gutter_w - num_len);
+    out.append(dim);
+    append_i32(out, line_num);
+    out.append(reset);
+    out.append(" │ ");
+    let vis_col, vis_end = append_diagnostic_content(out, line_content, col, end_col);
+
+    // Underline marker: e.g. "   · " aligning · with │
+    append_spaces(out, gutter_w + 1);
+    out.append("· ");
+    out.append(magenta);
+    append_spaces(out, vis_col - 1);
+    let underline_len = if vis_end > vis_col { vis_end - vis_col } else { 1 };
+    let dashes: const u8[:] = "────────────────────────────────";
+    var left = underline_len;
+    while left > 0 {
+        let take = if left > 16 { 16 } else { left };
+        out.append(dashes[0..(take as! i64) * 3]);
+        left -= take;
+    }
+    out.append(reset);
+    out.push('\n');
 
     // Bottom border: e.g. "   ╰────\n" aligning ╰ with │
     append_spaces(out, gutter_w + 1);
-    format(out, "╰────", c_reset(), "\n");
+    out.append("╰────");
+    out.append(reset);
+    out.push('\n');
 }
 
 fn format_diagnostic_agent(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, rule: const u8[:], msg: const u8[:], sev: RuleSeverity) {
@@ -138,7 +292,18 @@ fn format_diagnostic_agent(out: u8[>..]&, file: const u8[:], line_num: i32, col:
         Error => "error",
         _ => "warning"
     };
-    format(out, file, ":", line_num, ":", col, ": ", sev_str, " spacelint(", rule, "): ", msg, "\n");
+    out.append(file);
+    out.push(':');
+    append_i32(out, line_num);
+    out.push(':');
+    append_i32(out, col);
+    out.append(": ");
+    out.append(sev_str);
+    out.append(" spacelint(");
+    out.append(rule);
+    out.append("): ");
+    out.append(msg);
+    out.push('\n');
 }
 
 fn format_diagnostic_agent_ranges(out: u8[>..]&, file: const u8[:], lines: i32[>..]&, rule: const u8[:], msg: const u8[:], sev: RuleSeverity) {
@@ -146,7 +311,8 @@ fn format_diagnostic_agent_ranges(out: u8[>..]&, file: const u8[:], lines: i32[>
         Error => "error",
         _ => "warning"
     };
-    format(out, file, ":");
+    out.append(file);
+    out.push(':');
 
     var range_start = lines[0];
     var range_end = range_start;
@@ -156,10 +322,10 @@ fn format_diagnostic_agent_ranges(out: u8[>..]&, file: const u8[:], lines: i32[>
         if line == range_end + 1 {
             range_end = line;
         } else {
-            if range_start == range_end {
-                format(out, range_start);
-            } else {
-                format(out, range_start, "-", range_end);
+            append_i32(out, range_start);
+            if range_start != range_end {
+                out.push('-');
+                append_i32(out, range_end);
             }
             out.push(',');
             range_start = line;
@@ -168,12 +334,18 @@ fn format_diagnostic_agent_ranges(out: u8[>..]&, file: const u8[:], lines: i32[>
         idx++;
     }
 
-    if range_start == range_end {
-        format(out, range_start);
-    } else {
-        format(out, range_start, "-", range_end);
+    append_i32(out, range_start);
+    if range_start != range_end {
+        out.push('-');
+        append_i32(out, range_end);
     }
-    format(out, ": ", sev_str, " spacelint(", rule, "): ", msg, "\n");
+    out.append(": ");
+    out.append(sev_str);
+    out.append(" spacelint(");
+    out.append(rule);
+    out.append("): ");
+    out.append(msg);
+    out.push('\n');
 }
 
 struct AgentIssueGroup {
@@ -491,20 +663,27 @@ fn format_agent_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnostic[
     return warnings, errors;
 }
 
-fn get_num_digits(n: i32) -> i32 {
+inline fn get_num_digits(n: i32) -> i32 {
     if n <= 0 { return 1; }
-    var len: i32 = 0;
-    var v = n;
-    while v > 0 {
-        len++;
-        v = v / 10;
-    }
-    return len;
+    if n < 10 { return 1; }
+    if n < 100 { return 2; }
+    if n < 1000 { return 3; }
+    if n < 10000 { return 4; }
+    if n < 100000 { return 5; }
+    if n < 1000000 { return 6; }
+    if n < 10000000 { return 7; }
+    if n < 100000000 { return 8; }
+    if n < 1000000000 { return 9; }
+    return 10;
 }
 
 // Format stylish header for a file: \n\x1b[4m<file>\x1b[0m\n
 fn format_stylish_file_header(out: u8[>..]&, file: const u8[:]) {
-    format(out, "\n", c_underline(), file, c_reset(), "\n");
+    out.push('\n');
+    out.append(c_underline());
+    out.append(file);
+    out.append(c_reset());
+    out.push('\n');
 }
 
 // Format a single stylish item with line_col_w and msg_w for column alignment
@@ -514,18 +693,54 @@ fn format_stylish_diagnostic(out: u8[>..]&, line_num: i32, col: i32, max_line_co
 
     append_spaces(out, 2 + pad_before);
 
+    if !color_enabled {
+        append_i32(out, line_num);
+        out.push(':');
+        append_i32(out, col);
+        out.append("  ");
+        match sev {
+            Error => { out.append("error    "); },
+            _ => { out.append("warning  "); }
+        }
+        out.append(msg);
+        append_spaces(out, max_msg_len - (msg.len as! i32));
+        out.append("  spacelint(");
+        out.append(rule);
+        out.append(")\n");
+        return;
+    }
+
+    let reset = c_reset();
+    let dim = c_dim();
+    out.append(dim);
+    append_i32(out, line_num);
+    out.push(':');
+    append_i32(out, col);
+    out.append(reset);
+    out.append("  ");
     match sev {
         Error => {
-            format(out, c_dim(), line_num, ":", col, c_reset(), "  ", c_red(), "error  ", c_reset(), "  ", msg);
+            out.append(c_red());
+            out.append("error  ");
         },
         _ => {
-            format(out, c_dim(), line_num, ":", col, c_reset(), "  ", c_gold(), "warning", c_reset(), "  ", msg);
+            out.append(c_gold());
+            out.append("warning");
         }
     }
+    out.append(reset);
+    out.append("  ");
+    out.append(msg);
 
     append_spaces(out, max_msg_len - (msg.len as! i32));
 
-    format(out, "  ", c_dim(), "spacelint(", rule, ")", c_reset(), "\n");
+    out.append("  ");
+    out.append(dim);
+    out.append("spacelint(");
+    out.append(rule);
+    out.push(')');
+    out.append(reset);
+    out.push('\n');
 }
 
 fn format_stylish_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnostic[>..]&) -> i32, i32 {
@@ -534,18 +749,20 @@ fn format_stylish_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnosti
     if diags.len == 0 {
         return warnings, errors;
     }
-    var max_line_col_len: i32 = 0;
+    var max_line: i32 = 0;
+    var max_col: i32 = 0;
     var max_msg_len: i32 = 0;
     for d in diags {
         match d.severity {
             Error => { errors++; },
             _ => { warnings++; }
         }
-        let lc_len = get_num_digits(d.line) + 1 + get_num_digits(d.col);
-        if lc_len > max_line_col_len { max_line_col_len = lc_len; }
+        if d.line > max_line { max_line = d.line; }
+        if d.col > max_col { max_col = d.col; }
         let msg_len = d.message.len as! i32;
         if msg_len > max_msg_len { max_msg_len = msg_len; }
     }
+    let max_line_col_len = get_num_digits(max_line) + 1 + get_num_digits(max_col);
     format_stylish_file_header(out, file);
     for d in diags {
         format_stylish_diagnostic(out, d.line, d.col, max_line_col_len, d.rule, d.message, max_msg_len, d.severity);

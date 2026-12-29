@@ -43,6 +43,10 @@ fn detect_color_support(no_color_flag: bool) -> bool {
     if no_color_flag {
         return false;
     }
+    let tty_fd: i32 = 1; // stdout
+    if isatty(tty_fd) == 0 {
+        return false;
+    }
     var env_buf: u8[>..] = [];
     if env("NO_COLOR", env_buf) {
         if env_buf.len > 0 {
@@ -73,8 +77,7 @@ fn detect_color_support(no_color_flag: bool) -> bool {
         }
     }
 
-    let tty_fd: i32 = 1; // stdout
-    return isatty(tty_fd) != 0;
+    return true;
 }
 
 fn parse_severity_str(s: const u8[:]) -> RuleSeverity, bool {
@@ -498,9 +501,15 @@ fn parse_cli_args() -> Config {
     // Auto-load project config unless an explicit -c/--config was given.
     // .config/spacelint.json has priority over .spacelintrc.json.
     var has_explicit_config = false;
+    var is_early_exit = false;
     var scan_i = 1;
     while scan_i < raw.len {
         let scan_arg = raw[scan_i];
+        if scan_arg == "-h" || scan_arg == "--help" ||
+            scan_arg == "-v" || scan_arg == "-V" || scan_arg == "--version" ||
+            scan_arg == "--init" || scan_arg == "--rules" {
+            is_early_exit = true;
+        }
         if scan_arg == "-c" || scan_arg == "--config" ||
             (scan_arg.len > 9 && scan_arg[0..9] == "--config=") ||
             (scan_arg.len > 3 && scan_arg[0..3] == "-c=") {
@@ -509,7 +518,7 @@ fn parse_cli_args() -> Config {
         }
         scan_i++;
     }
-    if !has_explicit_config {
+    if !has_explicit_config && !is_early_exit {
         if file_exists(DEFAULT_CONFIG_PATH) {
             load_config_file(cfg.rules_cfg, DEFAULT_CONFIG_PATH);
         } else if file_exists(LEGACY_CONFIG_PATH) {
@@ -614,6 +623,8 @@ fn parse_cli_args() -> Config {
         i++;
     }
 
-    cfg.use_color = detect_color_support(cfg.no_color);
+    if cfg.help || (!cfg.version && !cfg.init && !cfg.rules) {
+        cfg.use_color = detect_color_support(cfg.no_color);
+    }
     return cfg;
 }

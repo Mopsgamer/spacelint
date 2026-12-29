@@ -227,12 +227,14 @@ fn resolve_file_rules(base_cfg: const RulesConfig&, file_path: const u8[:]) -> F
     }
 
     // An extension-specific indent setting wins over the global default.
-    let file_ext = get_extension(file_path);
     var indent_kind = indent_global;
-    for rule in base_cfg.indent_exts {
-        if file_ext == rule.ext {
-            indent_kind = rule.kind;
-            break;
+    if base_cfg.indent_exts.len > 0 {
+        let file_ext = get_extension(file_path);
+        for rule in base_cfg.indent_exts {
+            if file_ext == rule.ext {
+                indent_kind = rule.kind;
+                break;
+            }
         }
     }
 

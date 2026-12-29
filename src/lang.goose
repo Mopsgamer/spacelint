@@ -124,8 +124,7 @@ fn get_filename_slice(path: const u8[:]) -> const u8[:] {
     return path[i + 1..];
 }
 
-fn get_extension(path: const u8[:]) -> u8[..16] {
-    let fname = get_filename_slice(path);
+fn get_extension_from_filename(fname: const u8[:]) -> u8[..16] {
     var dot: i64 = -1;
     var i = fname.len - 1;
     while i >= 0 {
@@ -148,6 +147,10 @@ fn get_extension(path: const u8[:]) -> u8[..16] {
     return out;
 }
 
+fn get_extension(path: const u8[:]) -> u8[..16] {
+    return get_extension_from_filename(get_filename_slice(path));
+}
+
 fn detect_lang(path: const u8[:]) -> Lang {
     let fname = get_filename_slice(path);
     if equals_ignore_case(fname, "dockerfile") {
@@ -160,7 +163,7 @@ fn detect_lang(path: const u8[:]) -> Lang {
         return Lang.Starlark;
     }
 
-    let ext = get_extension(path);
+    let ext = get_extension_from_filename(fname);
     if ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" {
         return Lang.TypeScript;
     } else if ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs" {

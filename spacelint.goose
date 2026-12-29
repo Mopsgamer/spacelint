@@ -1033,10 +1033,18 @@ inline fn handle_trailing_rule(
     timings: RuleTimings&,
     collect_timings: bool
 ) {
+    let trailing_len = line_limit - content_end;
+    if trailing_len == 0 {
+        if collect_timings && !line_is_in_multiline_str {
+            if rules.trailing_spaces_sev != RuleSeverity.Off { timings.trailing_calls++; }
+            if rules.carriage_return_sev != RuleSeverity.Off { timings.carriage_calls++; }
+        }
+        return;
+    }
+
     let content_len = content_end - line_start;
     let raw_line_len = line_limit - line_start;
-    let trailing_len = line_limit - content_end;
-    let line_has_cr_suffix = trailing_len > 0 && text[line_limit - 1] == '\r';
+    let line_has_cr_suffix = text[line_limit - 1] == '\r';
     let is_cr_only = trailing_len == 1 && line_has_cr_suffix;
 
     if !line_is_in_multiline_str {
@@ -1044,26 +1052,24 @@ inline fn handle_trailing_rule(
             if rules.trailing_spaces_sev != RuleSeverity.Off { timings.trailing_calls++; }
             if rules.carriage_return_sev != RuleSeverity.Off { timings.carriage_calls++; }
         }
-        if trailing_len > 0 {
-            let rule_sev = if is_cr_only { rules.carriage_return_sev } else { rules.trailing_spaces_sev };
-            if rule_sev != RuleSeverity.Off {
-                var t_diag_start: i64 = 0;
-                if collect_timings { t_diag_start = clock_ns(); }
-                if emit_diags {
-                    let d = Diagnostic {
-                        line: line_num,
-                        col: (content_len + 1) as! i32,
-                        end_col: (raw_line_len + 1) as! i32,
-                        rule: if is_cr_only { "no-carriage-return" } else { "no-trailing-spaces" },
-                        message: if is_cr_only { "Unexpected carriage return found at end of line" } else { "Trailing whitespace found" },
-                        severity: rule_sev
-                    };
-                    out_diags.push(d);
-                }
-                if collect_timings {
-                    let dt = clock_ns() - t_diag_start;
-                    if is_cr_only { timings.carriage_ns += dt; } else { timings.trailing_ns += dt; }
-                }
+        let rule_sev = if is_cr_only { rules.carriage_return_sev } else { rules.trailing_spaces_sev };
+        if rule_sev != RuleSeverity.Off {
+            var t_diag_start: i64 = 0;
+            if collect_timings { t_diag_start = clock_ns(); }
+            if emit_diags {
+                let d = Diagnostic {
+                    line: line_num,
+                    col: (content_len + 1) as! i32,
+                    end_col: (raw_line_len + 1) as! i32,
+                    rule: if is_cr_only { "no-carriage-return" } else { "no-trailing-spaces" },
+                    message: if is_cr_only { "Unexpected carriage return found at end of line" } else { "Trailing whitespace found" },
+                    severity: rule_sev
+                };
+                out_diags.push(d);
+            }
+            if collect_timings {
+                let dt = clock_ns() - t_diag_start;
+                if is_cr_only { timings.carriage_ns += dt; } else { timings.trailing_ns += dt; }
             }
         }
     }
@@ -1103,8 +1109,10 @@ inline fn analyze_line_indent(
     collect_timings: bool,
     need_fix_info: bool
 ) -> IndentLineInfo {
-    let t_period = timing_period(text);
+    let t_period = if collect_timings { timing_period(text) } else { 1 };
     let t_sample = collect_timings && (line_num % t_period) == 0;
+    let indent_rule_on = !indent_disabled && rules.indent_sev != RuleSeverity.Off;
+    let mixed_rule_on = rules.mixed_spaces_tabs_sev != RuleSeverity.Off;
     var t_analysis_start: i64 = 0;
     if t_sample { t_analysis_start = clock_ns(); }
 
@@ -1126,8 +1134,8 @@ inline fn analyze_line_indent(
     let is_mixed_leading = leading_spaces > 0 && leading_tabs > 0;
     if !need_fix_info && !skipped_line && !brace_indent_enabled &&
         !json_indent_enabled && !is_mixed_leading {
-        var indent_ok = indent_disabled || rules.indent_sev == RuleSeverity.Off;
-        if !indent_ok {
+        var indent_ok = !indent_rule_on;
+        if indent_rule_on {
             if target_indent_spaces {
                 indent_ok = leading_tabs == 0;
             } else if leading_spaces == 0 {
@@ -1141,8 +1149,8 @@ inline fn analyze_line_indent(
                 if t_sample {
                     timings.indent_ns += (clock_ns() - t_analysis_start) * t_period;
                 }
-                if rules.mixed_spaces_tabs_sev != RuleSeverity.Off { timings.mixed_calls++; }
-                if !indent_disabled && rules.indent_sev != RuleSeverity.Off { timings.indent_calls++; }
+                if mixed_rule_on { timings.mixed_calls++; }
+                if indent_rule_on { timings.indent_calls++; }
             }
             return IndentLineInfo {
                 brace_line_is_code: false,
@@ -1181,7 +1189,7 @@ inline fn analyze_line_indent(
         }
     }
 
-    let is_mixed = leading_spaces > 0 && leading_tabs > 0;
+    let is_mixed = is_mixed_leading;
     var brace_indent_mismatch = false;
     if brace_line_is_code {
         if target_indent_spaces {
@@ -1202,9 +1210,37 @@ inline fn analyze_line_indent(
         is_jsdoc_star_line = true;
     }
 
+    if !need_fix_info && !is_mixed {
+        var clean = true;
+        if indent_rule_on {
+            if target_indent_spaces {
+                clean = leading_tabs == 0 && !brace_indent_mismatch &&
+                    !(json_indent_enabled && leading_spaces != json_tab_indent * indent_step);
+            } else {
+                clean = leading_spaces == 0 && !brace_indent_mismatch &&
+                    !(json_indent_enabled && leading_tabs != json_tab_indent);
+            }
+        }
+        if clean {
+            if collect_timings {
+                if t_sample {
+                    timings.indent_ns += (clock_ns() - t_analysis_start) * t_period;
+                }
+                if mixed_rule_on { timings.mixed_calls++; }
+                if indent_rule_on { timings.indent_calls++; }
+            }
+            return IndentLineInfo {
+                brace_line_is_code: brace_line_is_code,
+                brace_expected_indent: brace_expected_indent,
+                brace_line_is_closer: brace_line_is_closer,
+                is_jsdoc_star_line: is_jsdoc_star_line
+            };
+        }
+    }
+
     var mixed_dt: i64 = 0;
     if !line_is_in_multiline_str && !is_empty_line {
-        if is_mixed && !is_jsdoc_star_line && rules.mixed_spaces_tabs_sev != RuleSeverity.Off {
+        if is_mixed && !is_jsdoc_star_line && mixed_rule_on {
             if emit_diags {
                 var t_mix_start: i64 = 0;
                 if collect_timings { t_mix_start = clock_ns(); }
@@ -1219,7 +1255,7 @@ inline fn analyze_line_indent(
                 out_diags.push(d);
                 if collect_timings { mixed_dt = clock_ns() - t_mix_start; }
             }
-        } else if !indent_disabled && rules.indent_sev != RuleSeverity.Off {
+        } else if indent_rule_on {
             var diag_rule: const u8[:] = "indent";
             var diag_message: const u8[:] = "";
             var has_indent_diag = false;
@@ -1500,15 +1536,15 @@ simd fn process_fast_brace(
     target_indent_spaces: bool,
     indent_step: i32,
     backtick_multiline: bool,
+    scan_bytes: const bool[256]&,
+    scan_set: const ByteSet&,
+    scan_sets: const ScanSets&,
     timings: RuleTimings&,
     collect_timings: bool,
     fix_masks: const u8[:],
     record_line_starts: bool,
     out_line_starts: i32[>..]&
 ) -> bool {
-    let scan_bytes = build_indent_scan_table(false, false);
-    let scan_set = byte_set(scan_bytes);
-    let scan_sets = build_scan_sets();
     let newline_set = scan_sets.newline;
     let star_nl = scan_sets.star_nl;
     let dq_nl = scan_sets.dq_nl;
@@ -1527,6 +1563,8 @@ simd fn process_fast_brace(
         out_line_starts.clear();
     }
     let timing_period_lines = timing_period(text);
+    let check_trailing = rules.trailing_spaces_sev != RuleSeverity.Off || rules.carriage_return_sev != RuleSeverity.Off;
+    let check_indent = !indent_disabled || rules.mixed_spaces_tabs_sev != RuleSeverity.Off;
 
     while pos < text.len {
         let line_start = pos;
@@ -1720,7 +1758,7 @@ simd fn process_fast_brace(
             leading_tabs = 0;
         }
 
-        if rules.trailing_spaces_sev != RuleSeverity.Off || rules.carriage_return_sev != RuleSeverity.Off {
+        if check_trailing {
             handle_trailing_rule(
                 text, out_diags, line_num, line_start, content_end, line_limit,
                 line_is_in_multiline_str, rules, emit_diags, timings, collect_timings
@@ -1728,7 +1766,7 @@ simd fn process_fast_brace(
         }
 
         var indent_info = default<IndentLineInfo>();
-        if !indent_disabled || rules.mixed_spaces_tabs_sev != RuleSeverity.Off {
+        if check_indent {
             indent_info = analyze_line_indent(
                 text, out_diags, line_num, line_start, lead_idx, content_len, content_end,
                 line_is_in_block_comment, line_is_in_multiline_str, is_empty_line,
@@ -1778,6 +1816,14 @@ simd fn process_buffer_with_rules(
     record_line_starts: bool,
     out_line_starts: i32[>..]&
 ) -> bool {
+    if rules.trailing_spaces_sev == RuleSeverity.Off &&
+        rules.carriage_return_sev == RuleSeverity.Off &&
+        rules.mixed_spaces_tabs_sev == RuleSeverity.Off &&
+        rules.indent_sev == RuleSeverity.Off {
+        if fix { out_fixed.append(text); }
+        return false;
+    }
+
     let language = detect_lang(file_path);
 
     // Determine target indentation for this file. The extension/global choice
@@ -1856,8 +1902,9 @@ simd fn process_buffer_with_rules(
         return process_fast_brace(
             text, fix, emit_diags, rules, out_fixed, out_diags,
             brace_indent_enabled, indent_disabled, target_indent_spaces, indent_step,
-            (brace_line_flags & SCAN_BACKTICK) != 0, timings, collect_timings, fix_masks,
-            record_line_starts, out_line_starts
+            (brace_line_flags & SCAN_BACKTICK) != 0,
+            indent_scan_bytes, fast_scan_set, scan_sets,
+            timings, collect_timings, fix_masks, record_line_starts, out_line_starts
         );
     }
 
@@ -1872,6 +1919,8 @@ simd fn process_buffer_with_rules(
         out_line_starts.clear();
     }
     let timing_period_lines = timing_period(text);
+    let check_trailing = rules.trailing_spaces_sev != RuleSeverity.Off || rules.carriage_return_sev != RuleSeverity.Off;
+    let check_indent = !indent_disabled || rules.mixed_spaces_tabs_sev != RuleSeverity.Off;
 
     while pos < text.len {
         let line_start = pos;
@@ -2042,17 +2091,8 @@ simd fn process_buffer_with_rules(
                         }
                     }
                 } else {
-                    // Not in multiline string or comment. Only a handful of
-                    // bytes can begin a comment or string token, so skip the
-                    // style dispatch for everything else.
-                    if !generic_scan_bytes[c] {
-                        if c != ' ' && c != '\t' && c != '\r' {
-                            content_end = idx + 1;
-                        }
-                        idx++;
-                        continue;
-                    }
-                    // Check for block comment start
+                    // Not in multiline string or comment; check for a comment
+                    // or multiline string start token.
                     match profile.comment {
                         HtmlLike => {
                             if idx + 3 < text.len && text[idx] == '<' && text[idx + 1] == '!' && text[idx + 2] == '-' && text[idx + 3] == '-' {
@@ -2299,7 +2339,7 @@ simd fn process_buffer_with_rules(
             lead_idx = 0;
         }
 
-        if rules.trailing_spaces_sev != RuleSeverity.Off || rules.carriage_return_sev != RuleSeverity.Off {
+        if check_trailing {
             handle_trailing_rule(
                 text, out_diags, line_num, line_start, content_end, line_limit,
                 line_is_in_multiline_str, rules, emit_diags, timings, collect_timings
@@ -2322,7 +2362,7 @@ simd fn process_buffer_with_rules(
         let brace_is_preprocessor_line = brace_indent_enabled &&
             lead_idx < content_len && text[line_start + lead_idx] == '#';
         var indent_info = default<IndentLineInfo>();
-        if !indent_disabled || rules.mixed_spaces_tabs_sev != RuleSeverity.Off {
+        if check_indent {
             indent_info = analyze_line_indent(
                 text, out_diags, line_num, line_start, lead_idx, content_len, content_end,
                 line_is_in_block_comment, line_is_in_multiline_str, is_empty_line,
@@ -2389,39 +2429,92 @@ fn format_file_diagnostics(
             errors += stylish_errors;
         },
         Default => {
-            // Precompute line offsets in single pass: O(file_len)
-            var line_starts: i32[>..] = [];
-            line_starts.push(0);
-            var p = 0;
-            while p < file_bytes.len {
-                if file_bytes[p] == '\n' {
-                    line_starts.push((p + 1) as! i32);
-                }
-                p++;
-            }
-
+            // Diagnostics arrive in line order, so walk the file once and
+            // avoid a full per-line offset table for large mostly-clean files.
+            var scan_line: i32 = 1;
+            var scan_pos: i64 = 0;
+            var cached_line: i32 = 0;
+            var cached_start: i64 = 0;
+            var cached_end: i64 = 0;
             for d in diags {
                 match d.severity {
                     Error => { errors++; },
                     _ => { warnings++; }
                 }
-                let l_idx = d.line - 1;
-                var ls: i32 = 0;
-                var le: i32 = 0;
-                if l_idx >= 0 && l_idx < line_starts.len {
-                    ls = line_starts[l_idx];
-                    le = ls;
-                    while le < file_bytes.len && file_bytes[le] != '\n' && file_bytes[le] != '\r' {
-                        le++;
+                if d.line != cached_line {
+                    while scan_line < d.line {
+                        while scan_pos < file_bytes.len && file_bytes[scan_pos] != '\n' {
+                            scan_pos++;
+                        }
+                        if scan_pos < file_bytes.len {
+                            scan_pos++;
+                        }
+                        scan_line++;
                     }
+                    cached_start = scan_pos;
+                    cached_end = scan_pos;
+                    while cached_end < file_bytes.len && file_bytes[cached_end] != '\n' && file_bytes[cached_end] != '\r' {
+                        cached_end++;
+                    }
+                    cached_line = d.line;
                 }
-                let line_cnt = if le > ls { file_bytes[ls..le] } else { "" };
+                let line_cnt = if cached_end > cached_start { file_bytes[cached_start..cached_end] } else { "" };
 
                 format_diagnostic(out, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
             }
         }
     }
 
+    return warnings, errors;
+}
+
+// Single-file default formatting writes small chunks so a file with many
+// diagnostics does not grow a multi-megabyte output vector.
+fn format_default_diagnostics_streamed(file_name: const u8[:], file_bytes: const u8[:], diags: Diagnostic[>..]&) -> i32, i32 {
+    var warnings: i32 = 0;
+    var errors: i32 = 0;
+    if diags.len == 0 {
+        return warnings, errors;
+    }
+
+    var out: u8[>..] = [];
+    var scan_line: i32 = 1;
+    var scan_pos: i64 = 0;
+    var cached_line: i32 = 0;
+    var cached_start: i64 = 0;
+    var cached_end: i64 = 0;
+    for d in diags {
+        match d.severity {
+            Error => { errors++; },
+            _ => { warnings++; }
+        }
+        if out.len >= 262144 {
+            write_stdout(out);
+            out.clear();
+        }
+        if d.line != cached_line {
+            while scan_line < d.line {
+                while scan_pos < file_bytes.len && file_bytes[scan_pos] != '\n' {
+                    scan_pos++;
+                }
+                if scan_pos < file_bytes.len {
+                    scan_pos++;
+                }
+                scan_line++;
+            }
+            cached_start = scan_pos;
+            cached_end = scan_pos;
+            while cached_end < file_bytes.len && file_bytes[cached_end] != '\n' && file_bytes[cached_end] != '\r' {
+                cached_end++;
+            }
+            cached_line = d.line;
+        }
+        let line_cnt = if cached_end > cached_start { file_bytes[cached_start..cached_end] } else { "" };
+        format_diagnostic(out, file_name, d.line, d.col, d.end_col, d.rule, d.message, line_cnt, d.severity);
+    }
+    if out.len > 0 {
+        write_stdout(out);
+    }
     return warnings, errors;
 }
 
@@ -2445,7 +2538,7 @@ struct LintResult {
     timings: RuleTimings
 }
 
-thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, collect_timings: bool, direct_output: bool) {
+thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, collect_timings: bool) {
     var file_bytes: u8[>..] = [];
     var fixed_buf: u8[>..] = [];
     var diags: Diagnostic[>..] = [];
@@ -2505,24 +2598,12 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
             } else {
                 warnings, errors = format_file_diagnostics(out, job.path, file_bytes, diags, fmt);
             }
-            if direct_output {
-                // Single-file lint has no ordering to preserve, so write the
-                // formatted output here instead of copying it through the queue.
-                write_stdout(out);
-                qput(LintResult {
-                        idx: job.idx, status: 0, modified: modified,
-                        warnings: warnings, errors: errors,
-                        output: [],
-                        timings: rule_timings
-                });
-            } else {
-                qput(LintResult {
-                        idx: job.idx, status: 0, modified: modified,
-                        warnings: warnings, errors: errors,
-                        output: copy(out),
-                        timings: rule_timings
-                });
-            }
+            qput(LintResult {
+                    idx: job.idx, status: 0, modified: modified,
+                    warnings: warnings, errors: errors,
+                    output: copy(out),
+                    timings: rule_timings
+            });
         }
     }
 }
@@ -2969,10 +3050,11 @@ fn main() {
         return;
     }
 
-    // Use the worker pool for every file-based run, including `timings`.
-    // Interactive mode stays sequential because it prompts for each issue.
+    // Use the worker pool for multi-file runs, including `timings`. A single
+    // file runs inline to avoid thread spawn and queue overhead. Interactive
+    // mode stays sequential because it prompts for each issue.
     let n_files = files_to_lint.len;
-    let use_threads = !cfg.interactive && n_files > 0 && hardware_threads() > 1;
+    let use_threads = !cfg.interactive && n_files > 1 && hardware_threads() > 1;
     let summarize_agent = match cfg.format {
         Agent => n_files > 1 && !cfg.interactive && !cfg.fix,
         _ => false
@@ -2994,10 +3076,9 @@ fn main() {
             qput(LintJob { idx: -1, path: [], rules: default<FileRules>() });
         }
 
-        let direct_worker_output = n_files == 1 && !cfg.fix && !summarize_agent;
         var ids: i64[>..] = [];
         for i in n_workers {
-            ids.push(thread_spawn(lint_worker, cfg.fix, cfg.format, summarize_agent, cfg.cmd == SubCommand.Timings, direct_worker_output));
+            ids.push(thread_spawn(lint_worker, cfg.fix, cfg.format, summarize_agent, cfg.cmd == SubCommand.Timings));
         }
 
         // Results arrive in completion order; index them by file position so
@@ -3129,6 +3210,10 @@ fn main() {
                         serialize_agent_file_issues(serialized_issues, file_name, diags, file_issues);
                         merge_serialized_agent_issues(agent_issue_groups, serialized_issues);
                         agent_issue_records.append(serialized_issues);
+                    } else if cfg.format == FormatOption.Default {
+                        let warnings, errors = format_default_diagnostics_streamed(file_name, file_bytes, diags);
+                        total_warnings += warnings;
+                        total_errors += errors;
                     } else {
                         var out_batch: u8[>..] = [];
                         let warnings, errors = format_file_diagnostics(out_batch, file_name, file_bytes, diags, cfg.format);
