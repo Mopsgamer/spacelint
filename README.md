@@ -2,103 +2,136 @@
 
 A fast, language-aware whitespace linter and fixer CLI written in the [Goose programming language](https://github.com/aardappel/goose).
 
-See also https://github.com/editorlint/editorlint.
+See also [editorlint](https://github.com/editorlint/editorlint).
+
+## Quick Start
+
+```bash
+spacelint --init                            # create config and schema
+spacelint .                                 # lint the current directory
+spacelint --fix .                           # fix issues in place
+spacelint -c .config/spacelint.json .       # use an explicit config
+spacelint -C 'indent=["warn", 2]' .         # set a rule option from the CLI
+spacelint -A all -C 'indent=["error", 2]' . # disable all rules, enable only indent
+```
 
 ## Features
-- **Language Aware**: Understands file extensions and rules for TypeScript, JavaScript, JSON, YAML, XML, PROPS, INI, TOML, C++, C, Rust, Zig, Markdown, MDX, Goose, Vlang, D, Lua, Assembly, AssemblyScript, Kotlin, Java, Dart, Odin, Python, Go, Ruby, Shell, PHP, Swift, C#, Scala, CSS, SQL, R, Julia, Perl, Elixir, Erlang, Haskell, Elm, PureScript, GraphQL, Dockerfile, Makefile, Nix, Terraform, Vue, Svelte, Astro, Fortran, Ada, Pascal, OCaml, Clojure, F#, Groovy, PowerShell, Solidity, Nim, Crystal, CMake, Protobuf, Shaders (GLSL, HLSL, WGSL, Metal, Cg, OpenCL, Godot Shaders), GameDev scripts (GameMaker GML, Wren, Squirrel, UnrealScript, QuakeC, Bethesda Papyrus, Godot GDScript), CSV, TSV, and more.
-- **Rich Diagnostics Output**: Diagnostics and summaries formatted with line numbers, code snippets, caret underlines, and timing stats.
-- **Multiple Output Formats**:
-  - `-f default` / `--format default`: Full visual diagnostics with code snippets and caret underlines.
-  - `-f agent` / `--format agent`: Compact, uncolored format. Single-file scans combine repeated diagnostics into comma-separated line ranges; multi-file scans summarize shared issues by directory and extension with affected-file counts, while issues isolated to one file retain their line details.
-  - `-f stylish` / `--format stylish`: ESLint-compatible stylish format with underlined file headers, aligned columns, and summary.
-- **Rules & Categories**:
+
+- **Language aware**: Supports the languages and file formats listed in [Supported Languages](#supported-languages).
+- **Output formats**:
+  - `-f default` / `--format default`: Visual diagnostics with code snippets and caret underlines.
+  - `-f agent` / `--format agent`: Compact, uncolored output for tools and agents. Groups repeated line ranges and multi-file issues.
+  - `-f stylish` / `--format stylish`: ESLint-style output with aligned columns and a summary.
+- **Rules and categories**:
   - `correctness`: `no-trailing-spaces`, `no-carriage-return`, `no-mixed-spaces-and-tabs`.
-  - `style`: `indent` (default: "tabs").
-- **Rule Configuration**:
-  - Turn off rules/categories: `-A` / `--allow` (e.g. `-A no-unused-vars`, `-A correctness`, `-A all`).
-  - Enable rules/categories as warnings: `-W` / `--warn` (e.g. `-W no-debugger`).
-  - Enable rules/categories as errors: `-D` / `--deny` (e.g. `-D no-console`, `-D correctness`).
-  - Configure rule severity and options via `-C` (e.g. `-C indent=2`, `-C 'indent=["error", 2]'`, `-C 'indent=["warn", "auto"]'`).
-  - Configuration file via auto-discovery (`.config/spacelint.json`) or `-c` / `--config` (e.g. `spacelint -c .config/spacelint.json`). A root `.spacelintrc.json` file is also supported as a fallback.
-- **Comment and Multiline String Awareness**:
-  - Multiline comments across syntax styles (`/* ... */`, `<!-- ... -->`, `#`, `;`).
-  - JSDoc / TSDoc support: lines inside block comments starting with `*` can use spaces to align the `*` characters without triggering mixed-indentation warnings.
-  - Multiline strings / raw literals preserve interior whitespace and embedded comment-like characters verbatim.
-- **Piping Support**: Full support for stdin/stdout streams (e.g. `spacelint --fix > file.txt`).
+  - `style`: `indent` (default: tabs).
+- **Configuration**: Use `-c` / `--config` for `.config/spacelint.json` with JSON Schema support and per-file overrides, or configure rules from the CLI with `-A`, `-W`, `-D`, and `-C`.
+- **Multiline awareness**: Handles block comments, JSDoc/TSDoc `*` alignment, and multiline strings or raw literals.
+- **Pipes**: Works with stdin and stdout, for example `cat file.js | spacelint --fix - > fixed.js`.
+
+## Supported Languages
+
+- **Web and config**: TypeScript, JavaScript, JSON, YAML, XML, CSS, GraphQL, Vue, Svelte, Astro, Markdown, MDX, PROPS, INI, TOML.
+- **Systems and compiled**: C, C++, Rust, Zig, Go, Vlang, D, Nim, Crystal, Odin, Assembly, AssemblyScript, Fortran, Ada, Pascal, Solidity, Vala, Verilog, VHDL.
+- **JVM, .NET, and functional**: Java, Kotlin, C#, F#, Scala, Groovy, Clojure, Swift, Dart, Haskell, Elm, PureScript, Erlang, Elixir, OCaml, Haxe, Apex, Ballerina, Ceylon, Chapel, ReasonML, Rescript, Xtend.
+- **Scripting and shell**: Python, Ruby, Perl, Julia, R, Lua, PHP, PowerShell, Shell, Tcl, Awk, CoffeeScript, Mojo, Raku, MoonScript, Hack, Wolfram.
+- **Build and infrastructure**: Dockerfile, Makefile, CMake, Nix, Terraform, Starlark, GoTemplate.
+- **Data and configuration languages**: SQL, CSV, TSV, Protobuf, Jsonnet, Dhall, KDL, CUE, Rego, Typst, QML.
+- **Shaders**: GLSL, HLSL, WGSL, Metal, Cg, OpenCL, Godot Shaders.
+- **Game scripts**: GameMaker GML, Wren, Squirrel, UnrealScript, QuakeC, Bethesda Papyrus, Godot GDScript.
+- **Other**: Goose, Cobol, Smalltalk.
 
 ## Installation
 
-`spacelint` is distributed as signed, bare standalone executables across Linux, macOS, Windows, and Termux/Android.
+`spacelint` ships as signed, standalone executables for Linux, macOS, Windows, and Termux/Android.
 
-If you have [packslip](https://packslip.dev) or [mise](https://mise.jdx.dev) installed:
+### Install With mise or packslip
+
+With [mise](https://mise.jdx.dev) (recommended, mise 2026.9.2 or newer):
 
 ```bash
-packslip install github.com/Mopsgamer/spacelint
-# or (recommended)
 mise use -g packslip:github.com/Mopsgamer/spacelint
 ```
 
-Packslip verifies the cryptographic sigstore attestation (`packslip.sigstore.json`), downloads the appropriate binary for your OS and architecture, and links it into `~/.local/bin/`.
+This uses mise's `packslip:` backend with the GitHub project identifier. It verifies the signed release manifest and manages the binary through mise. The packslip CLI is not needed with mise.
 
-### In Termux (Android)
-
-Termux runs Linux on ARM64. You can install and use mise for this or download the binary directly:
+With [packslip](https://packslip.dev):
 
 ```bash
-# Direct download into Termux bin
-curl -fsSL -o $PREFIX/bin/spacelint https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-arm64
-chmod +x $PREFIX/bin/spacelint
+packslip install github.com/Mopsgamer/spacelint
 ```
 
-### Direct Download (Prebuilt Binaries)
+Packslip verifies the same sigstore attestation (`packslip.sigstore.json`), downloads the binary for your OS and CPU, and links it into `~/.local/bin/`.
 
-Download the bare executable matching your operating system and architecture from the [Releases page](https://github.com/Mopsgamer/spacelint/releases):
+### Direct Download
 
-| Platform | Target Architecture | Binary Asset |
+Download the matching binary from the [Releases page](https://github.com/Mopsgamer/spacelint/releases):
+
+| Platform | Architecture | Binary |
 |---|---|---|
-| **Linux** | x86_64 | `spacelint-linux-x64` |
-| **Linux / Android (Termux)** | ARM64 (aarch64) | `spacelint-linux-arm64` |
-| **macOS** | Intel (x86_64) | `spacelint-darwin-x64` |
-| **macOS** | Apple Silicon (arm64) | `spacelint-darwin-arm64` |
-| **Windows** | x86_64 | `spacelint-windows-x64.exe` |
-| **Windows** | ARM64 | `spacelint-windows-arm64.exe` |
+| Linux | x86_64 | [`spacelint-linux-x64`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-x64) |
+| Linux / Android (Termux) | ARM64 | [`spacelint-linux-arm64`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-arm64) |
+| macOS | Intel | [`spacelint-darwin-x64`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-darwin-x64) |
+| macOS | Apple Silicon | [`spacelint-darwin-arm64`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-darwin-arm64) |
+| Windows | x86_64 | [`spacelint-windows-x64.exe`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-windows-x64.exe) |
+| Windows | ARM64 | [`spacelint-windows-arm64.exe`](https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-windows-arm64.exe) |
 
-On Linux / macOS:
+On Linux or macOS:
+
 ```bash
-curl -fsSL -o /usr/local/bin/spacelint https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-x64
-chmod +x /usr/local/bin/spacelint
+mkdir -p "$HOME/.local/bin"
+curl -fsSL -o "$HOME/.local/bin/spacelint" https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-x64
+chmod +x "$HOME/.local/bin/spacelint"
 ```
 
-### Building From Source
+Make sure `$HOME/.local/bin` is in your `PATH`.
 
-Ensure `goose` is in your `PATH`:
+On Termux (Android):
+
+```bash
+curl -fsSL -o "$PREFIX/bin/spacelint" https://github.com/Mopsgamer/spacelint/releases/latest/download/spacelint-linux-arm64
+chmod +x "$PREFIX/bin/spacelint"
+```
+
+### Build From Source
+
+Install `goose` and put it in your `PATH`:
+
 ```bash
 git clone https://github.com/Mopsgamer/spacelint.git
 cd spacelint
 python build.py build spacelint.goose
 ./spacelint --help
 ```
-The build command temporarily embeds the version from `git describe`; release builds use the release tag.
 
-To run tests:
+The build embeds the version from `git describe`. Release builds use the release tag. On Windows, the build creates `spacelint.exe`; run `spacelint.exe --help`.
+
+Run the tests with:
 
 ```bash
 python3 tests/run_tests.py
 ```
 
-## Configuration Guide
+## Configuration
 
-`spacelint` supports project configuration in `.config/spacelint.json` (the [dot-config](https://dot-config.github.io/) layout) with full JSON Schema validation for editor autocomplete and documentation. When `-c` / `--config` is not given, `spacelint` automatically loads `.config/spacelint.json`. A `.spacelintrc.json` file in the project root can also be used when `.config/spacelint.json` is missing.
+Spacelint uses `.config/spacelint.json` by default, following the [dot-config](https://dot-config.github.io/) layout.
 
-### Initializing Configuration
+When `-c` / `--config` is not given, spacelint loads config in this order:
 
-To set up a new configuration file in your project, run:
+1. `.config/spacelint.json`
+2. `.spacelintrc.json` in the project root, if the first file is missing
+
+Use `-c <path>` or `--config <path>` to load a specific file.
+
+### Initialize Configuration
+
+Run:
 
 ```bash
 spacelint --init
 ```
 
-This creates `.config/spacelint.json` and `.config/spacelint.schema.json`:
+This creates `.config/spacelint.json` and `.config/spacelint.schema.json`. The schema is packed into the binary, and the generated config references it with `"$schema": "./spacelint.schema.json"`:
 
 ```json
 {
@@ -117,46 +150,39 @@ This creates `.config/spacelint.json` and `.config/spacelint.schema.json`:
 }
 ```
 
-### JSON Schema Integration
-
-The schema is packed into the `spacelint` binary and written to `.config/spacelint.schema.json` by `spacelint --init`. The generated `.config/spacelint.json` references it with `"$schema": "./spacelint.schema.json"`.
-
-Modern IDEs and code editors (such as VS Code, Neovim with YAML/JSON Language Server, and JetBrains IDEs) automatically validate your configuration and offer auto-completion and documentation hovers for available rules, severities, and options. If you use the optional root `.spacelintrc.json` file, you can reference the published `configuration_schema.json` URL there.
+Editors use the schema for validation, autocomplete, and documentation. If you use the optional root `.spacelintrc.json` file, you can point `$schema` to the published [configuration_schema.json](configuration_schema.json) URL.
 
 ### Categories and Rules
 
-Spacelint classifies rules into categories:
-- **`correctness`**: Catches whitespace errors and syntax anomalies:
-  - `no-trailing-spaces`: Disallows trailing whitespace at line endings.
-  - `no-carriage-return`: Disallows carriage return (`\r`) characters.
-  - `no-mixed-spaces-and-tabs`: Disallows mixing tabs and spaces in indentation.
-- **`style`**: Formatting and indentation style preferences:
-  - `indent`: Enforces consistent space or tab indentation and checks bracket nesting in supported languages.
-- **`all`**: Targets all rules at once.
+- **`correctness`**: Catches whitespace errors.
+  - `no-trailing-spaces`: Disallows trailing whitespace.
+  - `no-carriage-return`: Disallows carriage returns (`\r`).
+  - `no-mixed-spaces-and-tabs`: Disallows mixed indentation.
+- **`style`**: Controls formatting preferences.
+  - `indent`: Enforces consistent space or tab indentation and bracket nesting.
+- **`all`**: Targets every rule.
 
 ### Severity Levels
 
-Categories and rules support the following severity values:
 - `"off"` / `"allow"` / `0`: Turn off the rule or category.
-- `"warn"` / `1`: Report issues as warnings without failing the exit code.
-- `"error"` / `"deny"` / `2`: Report issues as errors (returns exit code `1` on violation).
+- `"warn"` / `1`: Report issues without failing the exit code.
+- `"error"` / `"deny"` / `2`: Report issues as errors and return exit code `1`.
 
-### Indentation Configuration
+### Indentation
 
-The `indent` rule can be configured to enforce specific indentation:
+The `indent` rule accepts:
+
 - **Off**: `"off"`.
 - **Spaces**: `["warn", 2]`, `["error", 4]`, or simply `2` / `4`.
 - **Tabs**: `["warn", "tabs"]` or `"tabs"`.
 - **Auto-detection**: `["warn", "auto"]` or `"auto"`.
-- **Block nesting**: Enabled by default; set the third option to `{"blocks": "off"}` to disable bracket-based indentation checks, or `"on"` to enable them.
+- **Block nesting**: Enabled by default. Set the third option to `{"blocks": "off"}` to disable it, or `"on"` to enable it.
 
-Block nesting follows `{}`, `()`, and `[]` according to the file's language. `--fix` uses the same expected depth.
+Block nesting checks `{}`, `()`, and `[]` according to the file's language. `--fix` uses the same expected depth.
 
 ### Overrides
 
-Projects often have files with different conventions (e.g. 2 spaces in Markdown/YAML and 4 spaces in source code), or directories containing fixture files or third-party assets that should not be linted.
-
-Use the `overrides` array to target files or directories using glob patterns:
+Use `overrides` to apply different rules to files or folders. This is useful for mixed conventions and ignored fixtures or vendor files:
 
 ```json
 {
@@ -184,20 +210,3 @@ Use the `overrides` array to target files or directories using glob patterns:
 }
 ```
 
-### Using Your Configuration
-
-Spacelint automatically loads `.config/spacelint.json` when `-c` is not given. A root `.spacelintrc.json` file is also supported when `.config/spacelint.json` is missing. You can also point to a config file explicitly with `-c` or `--config`:
-
-```bash
-# Lint current directory with auto-discovered configuration
-spacelint .
-
-# Automatically fix issues according to configuration
-spacelint --fix .
-
-# Use an explicit configuration file
-spacelint -c .config/spacelint.json .
-
-# Override specific rules from CLI
-spacelint -D no-trailing-spaces .
-```
