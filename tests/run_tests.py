@@ -98,30 +98,10 @@ def test_cli_flags():
 
 def test_language_fixtures():
     print("Testing all language fixtures for trailing whitespace detection...")
-    fixtures = [
-        "test.ts", "test.js", "test.json", "test.yaml", "test.xml",
-        "test.properties", "test.ini", "test.toml", "test.cpp", "test.c",
-        "test.rs", "test.zig", "test.md", "test.mdx", "test.goose",
-        "test.v", "test.d", "test.lua", "test.asm", "test.as",
-        "test.kt", "test.java", "test.dart", "test.odin", "test.py",
-        "test.go", "test.rb", "test.sh", "test.php", "test.swift",
-        "test.cs", "test.scala", "test.css", "test.sql", "test.r",
-        "test.jl", "test.pl", "test.ex", "test.erl", "test.hs",
-        "test.elm", "test.purs", "test.graphql", "Dockerfile",
-        "Makefile", "test.nix", "test.tf", "test.vue", "test.svelte",
-        "test.astro", "test.f90", "test.adb", "test.pas", "test.ml",
-        "test.clj", "test.fs", "test.groovy", "test.ps1", "test.sol",
-        "test.nim", "test.cr", "CMakeLists.txt", "test.proto", "test.glsl",
-        "test.tcl", "test.awk", "test.cob", "test.st", "test.vhdl",
-        "test.coffee", "test.hx", "test.mojo", "test.jsonnet", "test.dhall",
-        "test.typ", "test.kdl", "test.cue", "test.rego",
-        "test.gotmpl", "test.pcss", "test.styl",
-        "test.cls", "test.bal", "test.chpl", "test.gd",
-        "test.qml", "test.raku", "test.res", "test.bzl",
-        "test.vala", "test.wl", "test.hlsl", "test.metal",
-        "test.gdshader", "test.gml", "test.wren", "test.nut",
-        "test.psc", "test.qc", "test.csv", "test.tsv"
-    ]
+    fixtures = sorted(
+        name for name in os.listdir(FIXTURES_DIR)
+        if name.startswith("test.") or name in ("CMakeLists.txt", "Dockerfile", "Makefile")
+    )
     for fix in fixtures:
         path = os.path.join(FIXTURES_DIR, fix)
         assert os.path.exists(path), f"Fixture missing: {path}"

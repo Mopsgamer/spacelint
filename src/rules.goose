@@ -1,6 +1,5 @@
 // Core whitespace checking and fixing rules for spacelint.
 import std;
-import os;
 import src.lang;
 import src.glob;
 
@@ -87,18 +86,7 @@ struct RuleTimings {
 }
 
 fn zero_rule_timings() -> RuleTimings {
-    return RuleTimings {
-        trailing_ns: 0,
-        carriage_ns: 0,
-        mixed_ns: 0,
-        indent_ns: 0,
-        scanner_ns: 0,
-        trailing_calls: 0,
-        carriage_calls: 0,
-        mixed_calls: 0,
-        indent_calls: 0,
-        scanner_calls: 0
-    };
+    return default<RuleTimings>();
 }
 
 fn default_rules_config() -> RulesConfig {
@@ -191,19 +179,6 @@ fn set_rule_severity(rc: RulesConfig&, raw_name: const u8[:], sev: RuleSeverity)
     // are accepted gracefully to support compatibility with linter rule flags.
     return true;
 }
-
-// Returns the trailing whitespace length (including carriage return).
-fn get_trailing_ws_len(line: const u8[:]) -> i32 {
-    if line.len == 0 { return 0; }
-    var trailing_count = 0;
-    var i = line.len - 1;
-    while i >= 0 && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
-        trailing_count++;
-        i--;
-    }
-    return trailing_count as! i32;
-}
-
 
 // Resolves the effective severities and indentation kind for one file without
 // copying the whole RulesConfig, which holds config-only slices.

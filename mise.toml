@@ -2,4 +2,5 @@
 goose = "github:aardappel/goose"
 
 [tools]
+clang = "23.1.7"
 goose = "v2026.6"

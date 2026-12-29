@@ -57,10 +57,13 @@ jobs:
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
+          CLANG_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["clang"])')
+          mise install "clang@${CLANG_VERSION}"
+          mise exec -- clang --version
 
       - name: Build spacelint (linux-x64)
         run: |
-          python build.py build spacelint.goose
+          mise exec -- python3 build.py build spacelint.goose --cc clang
 
       - name: Prepare bare binary artifact
         run: |
@@ -147,10 +150,13 @@ jobs:
           echo "/tmp/goose-install/bin" >> "$GITHUB_PATH"
           echo "GOOSE_STDLIB=/tmp/goose-install/bin/stdlib" >> "$GITHUB_ENV"
           mise exec -- goose version
+          CLANG_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["clang"])')
+          mise install "clang@${CLANG_VERSION}"
+          mise exec -- clang --version
 
       - name: Build spacelint (darwin-x64)
         run: |
-          python build.py build spacelint.goose
+          mise exec -- python3 build.py build spacelint.goose --cc clang
           mkdir -p dist
           cp spacelint dist/spacelint-darwin-x64
           chmod +x dist/spacelint-darwin-x64
@@ -242,11 +248,14 @@ jobs:
           Add-Content $env:GITHUB_PATH "$targetDir"
           Add-Content $env:GITHUB_ENV "GOOSE_STDLIB=$targetDir\stdlib"
           mise exec -- goose version
+          $CLANG_VERSION = python -c 'import tomllib; print(tomllib.load(open("mise.toml", "rb"))["tools"]["clang"])'
+          mise install "clang@$CLANG_VERSION"
+          mise exec -- clang --version
 
       - name: Build spacelint (windows-x64)
         shell: bash
         run: |
-          python build.py build spacelint.goose
+          mise exec -- python build.py build spacelint.goose --cc clang
           mkdir -p dist
           cp spacelint.exe dist/spacelint-windows-x64.exe
           ls -la dist/

@@ -88,6 +88,23 @@ recursive fn glob_match_core(pattern: const u8[:], path: const u8[:]) -> bool {
     return p == pattern.len;
 }
 
+fn basename_start(path: const u8[:]) -> i64 {
+    var base_idx: i64 = 0;
+    var i: i64 = 0;
+    while i < path.len {
+        if path[i] == '/' { base_idx = i + 1; }
+        i++;
+    }
+    return base_idx;
+}
+
+fn match_at_segment_boundary(path: const u8[:], pat: const u8[:]) -> bool {
+    if pat.len > path.len || path[0..pat.len] != pat {
+        return false;
+    }
+    return path.len == pat.len || path[pat.len] == '/';
+}
+
 fn normalize_path_for_match(path: const u8[:], out: u8[>..]&) {
     var start: i64 = 0;
     if path.len >= 2 && path[0] == '.' && (path[1] == '/' || path[1] == '\\') {
@@ -136,22 +153,14 @@ fn parse_single_glob(raw: const u8[:]) -> ParsedGlob {
     // Exact matches: direct equality / subpath check
     if star_count == 0 && q_count == 0 {
         p.kind = GlobKind.Exact;
-    } else if star_count == 1 && q_count == 0 {
-        if star_idx == 0 {
-            // Suffix check: e.g. *.rs
-            p.kind = GlobKind.Suffix;
-            let suffix = p.pattern[1..];
-            for b in suffix { p.prefix_or_suffix.push(b); }
-        } else if star_idx == p.pattern.len - 1 {
-            // Prefix check: e.g. abc*
-            p.kind = GlobKind.Prefix;
-            let prefix = p.pattern[0..p.pattern.len - 1];
-            for b in prefix { p.prefix_or_suffix.push(b); }
-        } else {
-            p.kind = GlobKind.General;
-        }
-    } else {
-        p.kind = GlobKind.General;
+    } else if star_count == 1 && q_count == 0 && star_idx == 0 {
+        // Suffix check: e.g. *.rs
+        p.kind = GlobKind.Suffix;
+        p.prefix_or_suffix.append(p.pattern[1..]);
+    } else if star_count == 1 && q_count == 0 && star_idx == p.pattern.len - 1 {
+        // Prefix check: e.g. abc*
+        p.kind = GlobKind.Prefix;
+        p.prefix_or_suffix.append(p.pattern[0..p.pattern.len - 1]);
     }
 
     return p;
@@ -182,9 +191,9 @@ fn parse_pattern_into_globs(pattern: const u8[:], out: ParsedGlob[..16]&) {
             if p == choices.len || choices[p] == ',' {
                 let choice = choices[part_start..p];
                 var expanded: u8[>..] = [];
-                for b in prefix { expanded.push(b); }
-                for b in choice { expanded.push(b); }
-                for b in suffix { expanded.push(b); }
+                expanded.append(prefix);
+                expanded.append(choice);
+                expanded.append(suffix);
                 out.push(parse_single_glob(expanded));
                 part_start = p + 1;
             }
@@ -201,26 +210,15 @@ fn match_parsed_glob(pg: const ParsedGlob&, path: const u8[:]) -> bool {
     match pg.kind {
         Exact => {
             if path == pat { return true; }
-            if !pg.has_slash {
-                var base_idx: i64 = 0;
-                var j: i64 = 0;
-                while j < path.len {
-                    if path[j] == '/' { base_idx = j + 1; }
-                    j++;
-                }
-                if path[base_idx..] == pat { return true; }
-            }
+            if !pg.has_slash && path[basename_start(path)..] == pat { return true; }
             if pat.len > 0 {
-                if pat.len <= path.len && path[0..pat.len] == pat && (path.len == pat.len || path[pat.len] == '/') {
+                if match_at_segment_boundary(path, pat) {
                     return true;
                 }
                 var idx: i64 = 0;
                 while idx < path.len {
-                    if path[idx] == '/' {
-                        let sub = path[idx + 1..];
-                        if pat.len <= sub.len && sub[0..pat.len] == pat && (sub.len == pat.len || sub[pat.len] == '/') {
-                            return true;
-                        }
+                    if path[idx] == '/' && match_at_segment_boundary(path[idx + 1..], pat) {
+                        return true;
                     }
                     idx++;
                 }
@@ -261,13 +259,7 @@ fn match_parsed_glob(pg: const ParsedGlob&, path: const u8[:]) -> bool {
                 k++;
             }
             if !pg.has_slash {
-                var base_idx: i64 = 0;
-                var j: i64 = 0;
-                while j < path.len {
-                    if path[j] == '/' { base_idx = j + 1; }
-                    j++;
-                }
-                if glob_match_core(pat, path[base_idx..]) { return true; }
+                if glob_match_core(pat, path[basename_start(path)..]) { return true; }
             }
             return false;
         }

@@ -95,16 +95,17 @@ chmod +x "$PREFIX/bin/spacelint"
 
 ### Build From Source
 
-Install `goose` and put it in your `PATH`:
+Install `goose` and put it in your `PATH`; for Clang SIMD builds on x86-64, also install `clang`. With [mise](https://mise.jdx.dev), both are pinned in `mise.toml`:
 
 ```bash
 git clone https://github.com/Mopsgamer/spacelint.git
 cd spacelint
-python build.py build spacelint.goose
+mise install
+mise exec -- python build.py build spacelint.goose --cc clang
 ./spacelint --help
 ```
 
-The build embeds the version from `git describe`. Release builds use the release tag. On Windows, the build creates `spacelint.exe`; run `spacelint.exe --help`.
+Clang compiles the file processor as `simd fn` versions and selects AVX2 or AVX-512 at run time when the CPU supports it. The brace, JSON, and generic line scanners use that vector search for long plain runs and byte steps for short runs. Other compilers use the baseline path that Goose provides for `simd fn`. The build embeds the version from `git describe`. Release builds use the release tag. On Windows, the build creates `spacelint.exe`; run `spacelint.exe --help`.
 
 Run the tests with:
 
@@ -209,4 +210,3 @@ Use `overrides` to apply different rules to files or folders. This is useful for
   ]
 }
 ```
-

@@ -5,6 +5,9 @@ import json;
 import src.glob;
 import src.rules;
 
+let DEFAULT_CONFIG_PATH: const u8[:] = ".config/spacelint.json";
+let LEGACY_CONFIG_PATH: const u8[:] = ".spacelintrc.json";
+
 enum FormatOption {
     Default,
     Agent,
@@ -120,6 +123,49 @@ fn parse_indent_value_str(val: const u8[:]) -> IndentRuleKind {
     return IndentRuleKind.Tabs;
 }
 
+fn parse_severity_int(v: i64) -> RuleSeverity, bool {
+    if v == 0 { return RuleSeverity.Off, true; }
+    if v == 1 { return RuleSeverity.Warn, true; }
+    if v == 2 { return RuleSeverity.Error, true; }
+    return RuleSeverity.Warn, false;
+}
+
+fn parse_severity_node(node: const json::Node&) -> RuleSeverity, bool {
+    match node.val {
+        Str sv => {
+            return parse_severity_str(sv.s);
+        },
+        Int iv => {
+            return parse_severity_int(iv.v);
+        },
+        _ => {}
+    }
+    return RuleSeverity.Warn, false;
+}
+
+fn indent_kind_from_node(node: json::Node?) -> IndentRuleKind, bool {
+    if !node {
+        return IndentRuleKind.Tabs, false;
+    }
+    match node.val {
+        Int iv => {
+            if iv.v > 0 {
+                return IndentRuleKind.Spaces { n: iv.v as! i32 }, true;
+            }
+        },
+        Num nv => {
+            if nv.v > 0.0 {
+                return IndentRuleKind.Spaces { n: nv.v as! i32 }, true;
+            }
+        },
+        Str sv => {
+            return parse_indent_value_str(sv.s), true;
+        },
+        _ => {}
+    }
+    return IndentRuleKind.Tabs, false;
+}
+
 fn parse_indent_blocks_option(options_node: json::Node?) -> bool, bool {
     var found = false;
     var enabled = true;
@@ -145,35 +191,48 @@ fn parse_indent_blocks_option(options_node: json::Node?) -> bool, bool {
     return found, enabled;
 }
 
+fn apply_indent_blocks(option_node: json::Node?) -> bool, bool {
+    let found_blocks, blocks_enabled = parse_indent_blocks_option(option_node);
+    var has_blocks = found_blocks;
+    var enabled = blocks_enabled;
+    if option_node {
+        let has_next, next_enabled = parse_indent_blocks_option(option_node.next);
+        if has_next {
+            has_blocks = true;
+            enabled = next_enabled;
+        }
+    }
+    return has_blocks, enabled;
+}
+
 fn handle_indent_rule_option(rc: RulesConfig&, sev: RuleSeverity, option_node: json::Node?) {
     rc.indent_sev = sev;
     if !option_node {
         return;
     }
-    match option_node.val {
-        Int iv => {
-            if iv.v > 0 {
-                rc.indent_global = IndentRuleKind.Spaces { n: iv.v as! i32 };
-            }
-        },
-        Num nv => {
-            if nv.v > 0.0 {
-                rc.indent_global = IndentRuleKind.Spaces { n: nv.v as! i32 };
-            }
-        },
-        Str sv => {
-            rc.indent_global = parse_indent_value_str(sv.s);
-        },
-        _ => {}
+    let kind, has_kind = indent_kind_from_node(option_node);
+    if has_kind {
+        rc.indent_global = kind;
     }
-    let has_blocks, blocks_enabled = parse_indent_blocks_option(option_node);
+    let has_blocks, blocks_enabled = apply_indent_blocks(option_node);
     if has_blocks {
         rc.indent_blocks = blocks_enabled;
     }
-    let next_option_node = option_node.next;
-    let has_next_blocks, next_blocks_enabled = parse_indent_blocks_option(next_option_node);
-    if has_next_blocks {
-        rc.indent_blocks = next_blocks_enabled;
+}
+
+fn apply_override_indent_option(ov: RuleOverride&, option_node: json::Node?) {
+    if !option_node {
+        return;
+    }
+    let kind, has_kind = indent_kind_from_node(option_node);
+    if has_kind {
+        ov.has_indent_kind = true;
+        ov.indent_kind = kind;
+    }
+    let has_blocks, blocks_enabled = apply_indent_blocks(option_node);
+    if has_blocks {
+        ov.has_indent_blocks = true;
+        ov.indent_blocks = blocks_enabled;
     }
 }
 
@@ -231,71 +290,66 @@ fn parse_rules_node_for_override(ov: RuleOverride&, rules_node: json::Node?) {
                 if r_name == "indent" && iv.v > 0 {
                     ov.has_indent_kind = true;
                     ov.indent_kind = IndentRuleKind.Spaces { n: iv.v as! i32 };
-                } else if iv.v == 0 {
-                    set_override_rule_severity(ov, r_name, RuleSeverity.Off);
-                } else if iv.v == 1 {
-                    set_override_rule_severity(ov, r_name, RuleSeverity.Warn);
-                } else if iv.v == 2 {
-                    set_override_rule_severity(ov, r_name, RuleSeverity.Error);
+                } else {
+                    let s, ok = parse_severity_int(iv.v);
+                    if ok {
+                        set_override_rule_severity(ov, r_name, s);
+                    }
                 }
             },
             Arr _ => {
-                var first_elem = child.first;
+                let first_elem = child.first;
                 if first_elem {
                     var sev = RuleSeverity.Warn;
-                    match first_elem.val {
-                        Str sv => {
-                            let s, ok = parse_severity_str(sv.s);
-                            if ok { sev = s; }
-                        },
-                        Int iv => {
-                            if iv.v == 0 { sev = RuleSeverity.Off; }
-                            else if iv.v == 1 { sev = RuleSeverity.Warn; }
-                            else if iv.v == 2 { sev = RuleSeverity.Error; }
-                        },
-                        _ => {}
-                    }
+                    let parsed_sev, has_sev = parse_severity_node(first_elem);
+                    if has_sev { sev = parsed_sev; }
                     set_override_rule_severity(ov, r_name, sev);
                     if r_name == "indent" {
-                        let opt_node = first_elem.next;
-                        if opt_node {
-                            match opt_node.val {
-                                Int iv => {
-                                    if iv.v > 0 {
-                                        ov.has_indent_kind = true;
-                                        ov.indent_kind = IndentRuleKind.Spaces { n: iv.v as! i32 };
-                                    }
-                                },
-                                Num nv => {
-                                    if nv.v > 0.0 {
-                                        ov.has_indent_kind = true;
-                                        ov.indent_kind = IndentRuleKind.Spaces { n: nv.v as! i32 };
-                                    }
-                                },
-                                Str sv => {
-                                    ov.has_indent_kind = true;
-                                    ov.indent_kind = parse_indent_value_str(sv.s);
-                                },
-                                _ => {}
-                            }
-                            let has_blocks, blocks_enabled = parse_indent_blocks_option(opt_node);
-                            if has_blocks {
-                                ov.has_indent_blocks = true;
-                                ov.indent_blocks = blocks_enabled;
-                            }
-                            let next_option_node = opt_node.next;
-                            let has_next_blocks, next_blocks_enabled = parse_indent_blocks_option(next_option_node);
-                            if has_next_blocks {
-                                ov.has_indent_blocks = true;
-                                ov.indent_blocks = next_blocks_enabled;
-                            }
-                        }
+                        apply_override_indent_option(ov, first_elem.next);
                     }
                 }
             },
             _ => {}
         }
     };
+}
+
+fn apply_rules_entry(rc: RulesConfig&, raw_name: const u8[:], node: const json::Node&) {
+    let r_name = normalize_rule_name(raw_name);
+    match node.val {
+        Str sv => {
+            let s, ok = parse_severity_str(sv.s);
+            if ok {
+                set_rule_severity(rc, r_name, s);
+            } else if r_name == "indent" {
+                rc.indent_global = parse_indent_value_str(sv.s);
+            }
+        },
+        Int iv => {
+            if r_name == "indent" && iv.v > 0 {
+                rc.indent_global = IndentRuleKind.Spaces { n: iv.v as! i32 };
+            } else {
+                let s, ok = parse_severity_int(iv.v);
+                if ok {
+                    set_rule_severity(rc, r_name, s);
+                }
+            }
+        },
+        Arr _ => {
+            let first_elem = node.first;
+            if first_elem {
+                var sev = RuleSeverity.Warn;
+                let parsed_sev, has_sev = parse_severity_node(first_elem);
+                if has_sev { sev = parsed_sev; }
+                if r_name == "indent" {
+                    handle_indent_rule_option(rc, sev, first_elem.next);
+                } else {
+                    set_rule_severity(rc, r_name, sev);
+                }
+            }
+        },
+        _ => {}
+    }
 }
 
 // Parses -C argument, which can be rule=severity or rule=JSON_VALUE
@@ -311,55 +365,9 @@ fn parse_c_flag(rc: RulesConfig&, arg: const u8[:]) {
     // Try parsing val_str as JSON
     var doc: json::Node[>..] = [];
     var decoded: u8[>..] = [];
-    let root, err = json::parse(val_str, doc, decoded);
-
+    let root, _err = json::parse(val_str, doc, decoded);
     if root {
-        match root.val {
-            Arr _ => {
-                var first_node: json::Node? = root.first;
-                if first_node {
-                    var sev = RuleSeverity.Warn;
-                    match first_node.val {
-                        Str sv => {
-                            let s, ok = parse_severity_str(sv.s);
-                            if ok { sev = s; }
-                        },
-                        Int iv => {
-                            if iv.v == 0 { sev = RuleSeverity.Off; }
-                            else if iv.v == 1 { sev = RuleSeverity.Warn; }
-                            else if iv.v == 2 { sev = RuleSeverity.Error; }
-                        },
-                        _ => {}
-                    }
-
-                    if rule_name == "indent" {
-                        handle_indent_rule_option(rc, sev, first_node.next);
-                    } else {
-                        set_rule_severity(rc, rule_name, sev);
-                    }
-                }
-            },
-            Str sv => {
-                let sev, ok = parse_severity_str(sv.s);
-                if ok {
-                    set_rule_severity(rc, rule_name, sev);
-                } else if rule_name == "indent" {
-                    rc.indent_global = parse_indent_value_str(sv.s);
-                }
-            },
-            Int iv => {
-                if rule_name == "indent" && iv.v > 0 {
-                    rc.indent_global = IndentRuleKind.Spaces { n: iv.v as! i32 };
-                } else if iv.v == 0 {
-                    set_rule_severity(rc, rule_name, RuleSeverity.Off);
-                } else if iv.v == 1 {
-                    set_rule_severity(rc, rule_name, RuleSeverity.Warn);
-                } else if iv.v == 2 {
-                    set_rule_severity(rc, rule_name, RuleSeverity.Error);
-                }
-            },
-            _ => {}
-        }
+        apply_rules_entry(rc, rule_name, root);
         return;
     }
 
@@ -387,6 +395,46 @@ fn parse_c_flag(rc: RulesConfig&, arg: const u8[:]) {
     }
 }
 
+fn parse_override_files(ov: RuleOverride&, files_node: json::Node?) {
+    if !files_node { return; }
+    match files_node.val {
+        Str sv => {
+            parse_pattern_into_globs(sv.s, ov.globs);
+        },
+        Arr _ => {
+            json::each(files_node) { file_child =>
+                match file_child.val {
+                    Str sv => {
+                        parse_pattern_into_globs(sv.s, ov.globs);
+                    },
+                    _ => {}
+                }
+            };
+        },
+        _ => {}
+    }
+}
+
+fn load_override(rc: RulesConfig&, item_node: const json::Node&) {
+    var ov = default_rule_override();
+    parse_override_files(ov, json::member(item_node, "files"));
+
+    let cat_node = json::member(item_node, "categories");
+    if cat_node {
+        json::each(cat_node) { cat_child =>
+            let sev, has_sev = parse_severity_node(cat_child);
+            if has_sev {
+                set_override_rule_severity(ov, cat_child.key, sev);
+            }
+        };
+    }
+
+    parse_rules_node_for_override(ov, json::member(item_node, "rules"));
+    if ov.globs.len > 0 {
+        rc.overrides.push(ov);
+    }
+}
+
 // Parses a configuration JSON file
 fn load_config_file(rc: RulesConfig&, path: const u8[:]) -> bool {
     var file_bytes: u8[>..] = [];
@@ -396,148 +444,32 @@ fn load_config_file(rc: RulesConfig&, path: const u8[:]) -> bool {
 
     var doc: json::Node[>..] = [];
     var decoded: u8[>..] = [];
-    let root, err = json::parse(file_bytes, doc, decoded);
+    let root, _err = json::parse(file_bytes, doc, decoded);
     if !root {
         return false;
     }
 
-    // Look for "categories"
     let cats = json::member(root, "categories");
     if cats {
         json::each(cats) { child =>
-            var sev = RuleSeverity.Warn;
-            var has_sev = false;
-            match child.val {
-                Str sv => {
-                    let s, ok = parse_severity_str(sv.s);
-                    if ok { sev = s; has_sev = true; }
-                },
-                Int iv => {
-                    if iv.v == 0 { sev = RuleSeverity.Off; has_sev = true; }
-                    else if iv.v == 1 { sev = RuleSeverity.Warn; has_sev = true; }
-                    else if iv.v == 2 { sev = RuleSeverity.Error; has_sev = true; }
-                },
-                _ => {}
-            }
+            let sev, has_sev = parse_severity_node(child);
             if has_sev {
                 set_category_severity(rc, child.key, sev);
             }
         };
     }
 
-    // Look for "overrides"
     let overrides_node = json::member(root, "overrides");
     if overrides_node {
         json::each(overrides_node) { item_node =>
-            var ov = default_rule_override();
-
-            // Parse "files" and pre-parse into inline stack structures
-            let files_node = json::member(item_node, "files");
-            if files_node {
-                match files_node.val {
-                    Str sv => {
-                        parse_pattern_into_globs(sv.s, ov.globs);
-                    },
-                    Arr _ => {
-                        json::each(files_node) { file_child =>
-                            match file_child.val {
-                                Str sv => {
-                                    parse_pattern_into_globs(sv.s, ov.globs);
-                                },
-                                _ => {}
-                            }
-                        };
-                    },
-                    _ => {}
-                }
-            }
-
-            // Parse categories if present in override
-            let cat_node = json::member(item_node, "categories");
-            if cat_node {
-                json::each(cat_node) { cat_child =>
-                    var sev = RuleSeverity.Warn;
-                    var has_sev = false;
-                    match cat_child.val {
-                        Str sv => {
-                            let s, ok = parse_severity_str(sv.s);
-                            if ok { sev = s; has_sev = true; }
-                        },
-                        Int iv => {
-                            if iv.v == 0 { sev = RuleSeverity.Off; has_sev = true; }
-                            else if iv.v == 1 { sev = RuleSeverity.Warn; has_sev = true; }
-                            else if iv.v == 2 { sev = RuleSeverity.Error; has_sev = true; }
-                        },
-                        _ => {}
-                    }
-                    if has_sev {
-                        set_override_rule_severity(ov, cat_child.key, sev);
-                    }
-                };
-            }
-
-            // Parse rules in override
-            let r_node = json::member(item_node, "rules");
-            if r_node {
-                parse_rules_node_for_override(ov, r_node);
-            }
-
-            if ov.globs.len > 0 {
-                rc.overrides.push(ov);
-            }
+            load_override(rc, item_node);
         };
     }
 
-    // Look for "rules"
     let rules_node = json::member(root, "rules");
     if rules_node {
         json::each(rules_node) { child =>
-            let r_name = normalize_rule_name(child.key);
-            match child.val {
-                Str sv => {
-                    let s, ok = parse_severity_str(sv.s);
-                    if ok {
-                        set_rule_severity(rc, r_name, s);
-                    } else if r_name == "indent" {
-                        rc.indent_global = parse_indent_value_str(sv.s);
-                    }
-                },
-                Int iv => {
-                    if r_name == "indent" && iv.v > 0 {
-                        rc.indent_global = IndentRuleKind.Spaces { n: iv.v as! i32 };
-                    } else if iv.v == 0 {
-                        set_rule_severity(rc, r_name, RuleSeverity.Off);
-                    } else if iv.v == 1 {
-                        set_rule_severity(rc, r_name, RuleSeverity.Warn);
-                    } else if iv.v == 2 {
-                        set_rule_severity(rc, r_name, RuleSeverity.Error);
-                    }
-                },
-                Arr _ => {
-                    var first_elem = child.first;
-                    if first_elem {
-                        var sev = RuleSeverity.Warn;
-                        match first_elem.val {
-                            Str sv => {
-                                let s, ok = parse_severity_str(sv.s);
-                                if ok { sev = s; }
-                            },
-                            Int iv => {
-                                if iv.v == 0 { sev = RuleSeverity.Off; }
-                                else if iv.v == 1 { sev = RuleSeverity.Warn; }
-                                else if iv.v == 2 { sev = RuleSeverity.Error; }
-                            },
-                            _ => {}
-                        }
-                        if r_name == "indent" {
-                            handle_indent_rule_option(rc, sev, first_elem.next);
-                        } else {
-                            set_rule_severity(rc, r_name, sev);
-                        }
-                    }
-                },
-                _ => {}
-            }
+            apply_rules_entry(rc, child.key, child);
         };
     }
 
@@ -578,10 +510,10 @@ fn parse_cli_args() -> Config {
         scan_i++;
     }
     if !has_explicit_config {
-        if file_exists(".config/spacelint.json") {
-            load_config_file(cfg.rules_cfg, ".config/spacelint.json");
-        } else if file_exists(".spacelintrc.json") {
-            load_config_file(cfg.rules_cfg, ".spacelintrc.json");
+        if file_exists(DEFAULT_CONFIG_PATH) {
+            load_config_file(cfg.rules_cfg, DEFAULT_CONFIG_PATH);
+        } else if file_exists(LEGACY_CONFIG_PATH) {
+            load_config_file(cfg.rules_cfg, LEGACY_CONFIG_PATH);
         }
     }
 

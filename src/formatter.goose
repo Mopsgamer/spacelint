@@ -1,6 +1,5 @@
 // Diagnostic and summary formatting for spacelint with ANSI colors.
 import std;
-import os;
 import src.rules;
 
 // ANSI escape helpers and color toggling
@@ -21,6 +20,14 @@ fn c_green() -> const u8[:] { if color_enabled { return "\x1b[32m"; } return "";
 fn c_cyan() -> const u8[:] { if color_enabled { return "\x1b[36m"; } return ""; }
 fn c_blue() -> const u8[:] { if color_enabled { return "\x1b[34m"; } return ""; }
 fn c_magenta() -> const u8[:] { if color_enabled { return "\x1b[35m"; } return ""; }
+
+fn append_spaces(out: u8[>..]&, count: i32) {
+    var i = 0;
+    while i < count {
+        out.push(' ');
+        i++;
+    }
+}
 
 fn print_rules() {
     var out: u8[>..] = [];
@@ -44,16 +51,7 @@ fn print_rules() {
 }
 
 fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, end_col: i32, rule: const u8[:], msg: const u8[:], line_content: const u8[:], sev: RuleSeverity) {
-    var num_len = 0;
-    var n = line_num;
-    if n <= 0 {
-        num_len = 1;
-    } else {
-        while n > 0 {
-            num_len++;
-            n = n / 10;
-        }
-    }
+    let num_len = get_num_digits(line_num);
     let gutter_w = if num_len > 3 { num_len } else { 3 };
 
     // Header: "  ⚠ spacelint(rule): msg" or "  ✖ spacelint(rule): msg"
@@ -67,19 +65,11 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
     }
 
     // Top border: e.g. "   ╭─[" aligning ╭ with │
-    var k = 0;
-    while k <= gutter_w {
-        out.push(' ');
-        k++;
-    }
+    append_spaces(out, gutter_w + 1);
     format(out, "╭─[", c_reset(), c_bold(), c_blue(), file, c_reset(), ":", line_num, ":", col, "]", "\n");
 
     // Content line: " 1 │ ..." with tabs expanded for visual alignment
-    var padding = gutter_w - num_len;
-    while padding > 0 {
-        out.push(' ');
-        padding--;
-    }
+    append_spaces(out, gutter_w - num_len);
     format(out, c_dim(), line_num, c_reset(), " │ ");
 
     var visual_col_at_char: i32[>..] = [];
@@ -107,11 +97,7 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
     out.push('\n');
 
     // Underline marker: e.g. "   · " aligning · with │
-    k = 0;
-    while k <= gutter_w {
-        out.push(' ');
-        k++;
-    }
+    append_spaces(out, gutter_w + 1);
     format(out, "· ", c_magenta());
 
     // Determine visual start and end columns for the caret underline
@@ -131,11 +117,7 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
         vis_end = if end_col > col { vis_col + (end_col - col) } else { vis_col + 1 };
     }
 
-    var i = 1;
-    while i < vis_col {
-        out.push(' ');
-        i++;
-    }
+    append_spaces(out, (vis_col - 1) as! i32);
     let underline_len = if vis_end > vis_col { vis_end - vis_col } else { 1 };
     var j = 0;
     while j < underline_len {
@@ -147,18 +129,8 @@ fn format_diagnostic(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, 
     format(out, c_reset(), "\n");
 
     // Bottom border: e.g. "   ╰────\n" aligning ╰ with │
-    k = 0;
-    while k <= gutter_w {
-        out.push(' ');
-        k++;
-    }
+    append_spaces(out, gutter_w + 1);
     format(out, "╰────", c_reset(), "\n");
-}
-
-fn print_diagnostic(file: const u8[:], line_num: i32, col: i32, end_col: i32, rule: const u8[:], msg: const u8[:], line_content: const u8[:], sev: RuleSeverity) {
-    var buf: u8[>..] = [];
-    format_diagnostic(buf, file, line_num, col, end_col, rule, msg, line_content, sev);
-    write_stdout(buf);
 }
 
 fn format_diagnostic_agent(out: u8[>..]&, file: const u8[:], line_num: i32, col: i32, rule: const u8[:], msg: const u8[:], sev: RuleSeverity) {
@@ -257,6 +229,18 @@ fn append_agent_file_directory(out: u8[>..]&, path: const u8[:]) {
     }
 }
 
+fn same_diag_kind(a: const Diagnostic&, b: const Diagnostic&) -> bool {
+    return a.rule == b.rule && a.message == b.message && a.severity == b.severity;
+}
+
+fn same_diag_issue(d: const Diagnostic&, issue: const AgentIssueGroup&) -> bool {
+    return d.rule == issue.rule && d.message == issue.message && d.severity == issue.severity;
+}
+
+fn same_agent_issue(a: const AgentIssueGroup&, b: const AgentIssueGroup&) -> bool {
+    return a.extension == b.extension && a.rule == b.rule && a.message == b.message && a.severity == b.severity;
+}
+
 fn collect_agent_file_issues(path: const u8[:], diags: Diagnostic[>..]&, out: AgentIssueGroup[>..]&) -> i32, i32 {
     out.clear();
     var warnings: i32 = 0;
@@ -274,7 +258,7 @@ fn collect_agent_file_issues(path: const u8[:], diags: Diagnostic[>..]&, out: Ag
         var idx = 0;
         var found = false;
         while idx < out.len {
-            if out[idx].rule == d.rule && out[idx].message == d.message && out[idx].severity == d.severity {
+            if same_diag_issue(d, out[idx]) {
                 out[idx].diagnostics++;
                 found = true;
                 break;
@@ -306,7 +290,7 @@ fn merge_agent_file_issue(groups: AgentIssueGroup[>..]&, issue: const AgentIssue
     var idx = 0;
     var found = false;
     while idx < groups.len {
-        if groups[idx].extension == issue.extension && groups[idx].rule == issue.rule && groups[idx].message == issue.message && groups[idx].severity == issue.severity {
+        if same_agent_issue(groups[idx], issue) {
             if groups[idx].directory != issue.directory {
                 groups[idx].same_directory = false;
             }
@@ -326,7 +310,7 @@ fn serialize_agent_file_issues(out: u8[>..]&, path: const u8[:], diags: Diagnost
     for issue in file_issues {
         var matching_diags: Diagnostic[>..] = [];
         for d in diags {
-            if d.rule == issue.rule && d.message == issue.message && d.severity == issue.severity {
+            if same_diag_issue(d, issue) {
                 matching_diags.push(d);
             }
         }
@@ -417,7 +401,7 @@ fn format_single_file_agent_details(out: u8[>..]&, groups: AgentIssueGroup[>..]&
         let issue, details_start, details_len, record_end = parse_agent_summary_record(data, pos);
         var files = 0;
         for group in groups {
-            if group.extension == issue.extension && group.rule == issue.rule && group.message == issue.message && group.severity == issue.severity {
+            if same_agent_issue(group, issue) {
                 files = group.files;
                 break;
             }
@@ -485,7 +469,7 @@ fn format_agent_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnostic[
         var scan_idx = idx + 1;
         while scan_idx < diags.len {
             let candidate = diags[scan_idx];
-            if candidate.rule == first.rule && candidate.message == first.message && candidate.severity == first.severity {
+            if same_diag_kind(candidate, first) {
                 if candidate.line > last_line {
                     group_lines.push(candidate.line);
                     grouped[scan_idx] = true;
@@ -528,13 +512,7 @@ fn format_stylish_diagnostic(out: u8[>..]&, line_num: i32, col: i32, max_line_co
     let cur_line_col_len = get_num_digits(line_num) + 1 + get_num_digits(col);
     let pad_before = max_line_col_len - cur_line_col_len;
 
-    out.push(' ');
-    out.push(' ');
-    var p = 0;
-    while p < pad_before {
-        out.push(' ');
-        p++;
-    }
+    append_spaces(out, 2 + pad_before);
 
     match sev {
         Error => {
@@ -545,13 +523,34 @@ fn format_stylish_diagnostic(out: u8[>..]&, line_num: i32, col: i32, max_line_co
         }
     }
 
-    var msg_pad = max_msg_len - msg.len;
-    while msg_pad > 0 {
-        out.push(' ');
-        msg_pad--;
-    }
+    append_spaces(out, max_msg_len - (msg.len as! i32));
 
     format(out, "  ", c_dim(), "spacelint(", rule, ")", c_reset(), "\n");
+}
+
+fn format_stylish_diagnostics(out: u8[>..]&, file: const u8[:], diags: Diagnostic[>..]&) -> i32, i32 {
+    var warnings: i32 = 0;
+    var errors: i32 = 0;
+    if diags.len == 0 {
+        return warnings, errors;
+    }
+    var max_line_col_len: i32 = 0;
+    var max_msg_len: i32 = 0;
+    for d in diags {
+        match d.severity {
+            Error => { errors++; },
+            _ => { warnings++; }
+        }
+        let lc_len = get_num_digits(d.line) + 1 + get_num_digits(d.col);
+        if lc_len > max_line_col_len { max_line_col_len = lc_len; }
+        let msg_len = d.message.len as! i32;
+        if msg_len > max_msg_len { max_msg_len = msg_len; }
+    }
+    format_stylish_file_header(out, file);
+    for d in diags {
+        format_stylish_diagnostic(out, d.line, d.col, max_line_col_len, d.rule, d.message, max_msg_len, d.severity);
+    }
+    return warnings, errors;
 }
 
 fn print_stylish_summary(warnings: i32, errors: i32) {
@@ -603,8 +602,50 @@ struct RuleTimingInfo {
     calls: i32
 }
 
-fn print_rule_timings(timings: RuleTimingInfo[>..]&) {
-    var total_ns: i64 = 0;
+fn format_timing_row(out: u8[>..]&, t: const RuleTimingInfo&, total_millis: f64) {
+    let millis = (t.duration_ns as! f64) / 1000000.0;
+    let relative = if total_millis > 0.0 { (millis / total_millis) * 100.0 } else { 0.0 };
+
+    // Name column: width 33, left aligned
+    format(out, t.name);
+    append_spaces(out, 33 - (t.name.len as! i32));
+    format(out, "  ");
+
+    // Time (ms) column: width 10, right aligned with 3 decimals
+    let millis_int = millis as! i64;
+    let millis_frac = ((millis - millis_int) * 1000.0) as! i64;
+    var frac_str: u8[>..] = [];
+    if millis_frac < 10 {
+        format(frac_str, "00", millis_frac);
+    } else if millis_frac < 100 {
+        format(frac_str, "0", millis_frac);
+    } else {
+        format(frac_str, millis_frac);
+    }
+
+    var time_str: u8[>..] = [];
+    format(time_str, millis_int, ".", frac_str);
+    append_spaces(out, 10 - (time_str.len as! i32));
+    format(out, time_str, "  ");
+
+    // Relative column: width 7, right aligned with 1 decimal + '%'
+    let rel_int = relative as! i64;
+    let rel_frac = ((relative - rel_int) * 10.0) as! i64;
+    var rel_str: u8[>..] = [];
+    format(rel_str, rel_int, ".", rel_frac, "%");
+    append_spaces(out, 8 - (rel_str.len as! i32));
+    format(out, rel_str, "  ");
+
+    // Calls column: width 5, right aligned
+    append_spaces(out, 5 - get_num_digits(t.calls));
+    format(out, t.calls, "  native\n");
+}
+
+// Rules and the shared scanner share one time base, so Relative still shows
+// each share of the whole measured time. The scanner gets its own section
+// because it is not a rule.
+fn print_rule_timings(timings: RuleTimingInfo[>..]&, shared: const RuleTimingInfo&) {
+    var total_ns: i64 = shared.duration_ns;
     for t in timings {
         total_ns += t.duration_ns;
     }
@@ -616,62 +657,16 @@ fn print_rule_timings(timings: RuleTimingInfo[>..]&) {
         "Rule                                Time (ms)  Relative  Calls  Source\n",
         "---------------------------------  ----------  --------  -----  ------\n"
     );
-
     for t in timings {
-        let millis = (t.duration_ns as! f64) / 1000000.0;
-        let relative = if total_millis > 0.0 { (millis / total_millis) * 100.0 } else { 0.0 };
-
-        // Rule name column: width 33, left aligned
-        var r_pad = 33 - (t.name.len as! i32);
-        format(out, t.name);
-        while r_pad > 0 {
-            out.push(' ');
-            r_pad--;
-        }
-        format(out, "  ");
-
-        // Time (ms) column: width 10, right aligned with 3 decimals
-        let millis_int = millis as! i64;
-        let millis_frac = ((millis - millis_int) * 1000.0) as! i64;
-        var frac_str: u8[>..] = [];
-        if millis_frac < 10 {
-            format(frac_str, "00", millis_frac);
-        } else if millis_frac < 100 {
-            format(frac_str, "0", millis_frac);
-        } else {
-            format(frac_str, millis_frac);
-        }
-
-        var time_str: u8[>..] = [];
-        format(time_str, millis_int, ".", frac_str);
-        var t_pad = 10 - (time_str.len as! i32);
-        while t_pad > 0 {
-            out.push(' ');
-            t_pad--;
-        }
-        format(out, time_str, "  ");
-
-        // Relative column: width 7, right aligned with 1 decimal + '%'
-        let rel_int = relative as! i64;
-        let rel_frac = ((relative - rel_int) * 10.0) as! i64;
-        var rel_str: u8[>..] = [];
-        format(rel_str, rel_int, ".", rel_frac, "%");
-        var rel_pad = 8 - (rel_str.len as! i32);
-        while rel_pad > 0 {
-            out.push(' ');
-            rel_pad--;
-        }
-        format(out, rel_str, "  ");
-
-        // Calls column: width 5, right aligned
-        let calls_digits = get_num_digits(t.calls);
-        var c_pad = 5 - calls_digits;
-        while c_pad > 0 {
-            out.push(' ');
-            c_pad--;
-        }
-        format(out, t.calls, "  native\n");
+        format_timing_row(out, t, total_millis);
     }
+
+    format(out,
+        "\nShared scan:\n",
+        "Task                                Time (ms)  Relative  Calls  Source\n",
+        "---------------------------------  ----------  --------  -----  ------\n"
+    );
+    format_timing_row(out, shared, total_millis);
 
     write_stdout(out);
 }

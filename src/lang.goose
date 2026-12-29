@@ -1,6 +1,5 @@
 // Language detection and comment/string context tracking for spacelint.
 import std;
-import os;
 
 enum Lang {
     TypeScript,
@@ -126,18 +125,25 @@ fn get_filename_slice(path: const u8[:]) -> const u8[:] {
 }
 
 fn get_extension(path: const u8[:]) -> u8[..16] {
-    var out: u8[..16] = [];
-    var i = path.len - 1;
-    while i >= 0 && path[i] != '/' && path[i] != '\\' {
-        if path[i] != '.' { i--; continue; }
-        let ext = path[i + 1..];
-        for b in ext {
-            let c = if b >= 'A' && b <= 'Z' { (b + 32) } else { b };
-            if out.len < 16 {
-                out.push(c);
-            }
+    let fname = get_filename_slice(path);
+    var dot: i64 = -1;
+    var i = fname.len - 1;
+    while i >= 0 {
+        if fname[i] == '.' {
+            dot = i;
+            break;
         }
+        i--;
+    }
+    var out: u8[..16] = [];
+    if dot < 0 {
         return out;
+    }
+    for b in fname[dot + 1..] {
+        let c = if b >= 'A' && b <= 'Z' { (b + 32) } else { b };
+        if out.len < 16 {
+            out.push(c);
+        }
     }
     return out;
 }
