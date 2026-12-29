@@ -563,6 +563,28 @@ fn parse_cli_args() -> Config {
         files: []
     };
 
+    // Auto-load project config unless an explicit -c/--config was given.
+    // .config/spacelint.json has priority over .spacelintrc.json.
+    var has_explicit_config = false;
+    var scan_i = 1;
+    while scan_i < raw.len {
+        let scan_arg = raw[scan_i];
+        if scan_arg == "-c" || scan_arg == "--config" ||
+            (scan_arg.len > 9 && scan_arg[0..9] == "--config=") ||
+            (scan_arg.len > 3 && scan_arg[0..3] == "-c=") {
+            has_explicit_config = true;
+            break;
+        }
+        scan_i++;
+    }
+    if !has_explicit_config {
+        if file_exists(".config/spacelint.json") {
+            load_config_file(cfg.rules_cfg, ".config/spacelint.json");
+        } else if file_exists(".spacelintrc.json") {
+            load_config_file(cfg.rules_cfg, ".spacelintrc.json");
+        }
+    }
+
     var i = 1; // 0 is executable name
     while i < raw.len {
         let arg_str = raw[i];

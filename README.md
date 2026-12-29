@@ -19,7 +19,7 @@ See also https://github.com/editorlint/editorlint.
   - Enable rules/categories as warnings: `-W` / `--warn` (e.g. `-W no-debugger`).
   - Enable rules/categories as errors: `-D` / `--deny` (e.g. `-D no-console`, `-D correctness`).
   - Configure rule severity and options via `-C` (e.g. `-C indent=2`, `-C 'indent=["error", 2]'`, `-C 'indent=["warn", "auto"]'`).
-  - Configuration file via `-c` / `--config` (e.g. `spacelint -c .spacelintrc.json`).
+  - Configuration file via auto-discovery (`.config/spacelint.json`) or `-c` / `--config` (e.g. `spacelint -c .config/spacelint.json`). A root `.spacelintrc.json` file is also supported as a fallback.
 - **Comment and Multiline String Awareness**:
   - Multiline comments across syntax styles (`/* ... */`, `<!-- ... -->`, `#`, `;`).
   - JSDoc / TSDoc support: lines inside block comments starting with `*` can use spaces to align the `*` characters without triggering mixed-indentation warnings.
@@ -88,7 +88,7 @@ python3 tests/run_tests.py
 
 ## Configuration Guide
 
-`spacelint` supports configuration via `.spacelintrc.json` with full JSON Schema validation for editor autocomplete and documentation.
+`spacelint` supports project configuration in `.config/spacelint.json` (the [dot-config](https://dot-config.github.io/) layout) with full JSON Schema validation for editor autocomplete and documentation. When `-c` / `--config` is not given, `spacelint` automatically loads `.config/spacelint.json`. A `.spacelintrc.json` file in the project root can also be used when `.config/spacelint.json` is missing.
 
 ### Initializing Configuration
 
@@ -98,11 +98,11 @@ To set up a new configuration file in your project, run:
 spacelint --init
 ```
 
-This creates a `.spacelintrc.json` configuration file:
+This creates `.config/spacelint.json` and `.config/spacelint.schema.json`:
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/Mopsgamer/spacelint/main/configuration_schema.json",
+  "$schema": "./spacelint.schema.json",
   "categories": {
     "correctness": "warn",
     "style": "warn"
@@ -119,15 +119,9 @@ This creates a `.spacelintrc.json` configuration file:
 
 ### JSON Schema Integration
 
-`configuration_schema.json` provides a complete draft-07 JSON Schema for spacelint configurations. By referencing the schema URL in your `.spacelintrc.json` file:
+The schema is packed into the `spacelint` binary and written to `.config/spacelint.schema.json` by `spacelint --init`. The generated `.config/spacelint.json` references it with `"$schema": "./spacelint.schema.json"`.
 
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/Mopsgamer/spacelint/main/configuration_schema.json"
-}
-```
-
-Modern IDEs and code editors (such as VS Code, Neovim with YAML/JSON Language Server, and JetBrains IDEs) automatically validate your configuration and offer auto-completion and documentation hovers for available rules, severities, and options. Alternatively, you can download `configuration_schema.json` into your repository and reference it relatively (e.g. `"$schema": "./configuration_schema.json"`).
+Modern IDEs and code editors (such as VS Code, Neovim with YAML/JSON Language Server, and JetBrains IDEs) automatically validate your configuration and offer auto-completion and documentation hovers for available rules, severities, and options. If you use the optional root `.spacelintrc.json` file, you can reference the published `configuration_schema.json` URL there.
 
 ### Categories and Rules
 
@@ -166,7 +160,7 @@ Use the `overrides` array to target files or directories using glob patterns:
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/Mopsgamer/spacelint/main/configuration_schema.json",
+  "$schema": "./spacelint.schema.json",
   "categories": {
     "correctness": "warn"
   },
@@ -192,15 +186,18 @@ Use the `overrides` array to target files or directories using glob patterns:
 
 ### Using Your Configuration
 
-Point spacelint to your configuration file with `-c` or `--config`:
+Spacelint automatically loads `.config/spacelint.json` when `-c` is not given. A root `.spacelintrc.json` file is also supported when `.config/spacelint.json` is missing. You can also point to a config file explicitly with `-c` or `--config`:
 
 ```bash
-# Lint current directory with configuration
-spacelint -c .spacelintrc.json .
+# Lint current directory with auto-discovered configuration
+spacelint .
 
 # Automatically fix issues according to configuration
-spacelint -c .spacelintrc.json --fix .
+spacelint --fix .
+
+# Use an explicit configuration file
+spacelint -c .config/spacelint.json .
 
 # Override specific rules from CLI
-spacelint -c .spacelintrc.json -D no-trailing-spaces .
+spacelint -D no-trailing-spaces .
 ```

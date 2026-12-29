@@ -6,16 +6,19 @@ import tempfile
 import shutil
 import re
 import json
+import atexit
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPACELINT_BIN = os.path.join(ROOT_DIR, "spacelint")
 FIXTURES_DIR = os.path.join(ROOT_DIR, "tests", "fixtures")
 PTY_AVAILABLE = os.name != "nt"
+NEUTRAL_CWD = tempfile.mkdtemp(prefix="spacelint-test-cwd-")
+atexit.register(shutil.rmtree, NEUTRAL_CWD, ignore_errors=True)
 
-def run_cmd(cmd, input_data=None, env=None):
+def run_cmd(cmd, input_data=None, env=None, cwd=None):
     proc = subprocess.run(
         cmd,
-        cwd=ROOT_DIR,
+        cwd=cwd or NEUTRAL_CWD,
         input=input_data.encode("utf-8") if input_data else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -961,17 +964,22 @@ def test_init_command_and_schema():
             text=True
         )
         assert proc.returncode == 0, f"--init failed: {proc.stderr}"
-        assert "Created .spacelintrc.json" in proc.stdout
+        assert "Created .config/spacelint.json" in proc.stdout
 
-        init_cfg_path = os.path.join(td, ".spacelintrc.json")
-        assert os.path.exists(init_cfg_path), ".spacelintrc.json should be created"
+        init_cfg_path = os.path.join(td, ".config", "spacelint.json")
+        init_schema_path = os.path.join(td, ".config", "spacelint.schema.json")
+        assert os.path.exists(init_cfg_path), ".config/spacelint.json should be created"
+        assert os.path.exists(init_schema_path), ".config/spacelint.schema.json should be created"
         with open(init_cfg_path, "r", encoding="utf-8") as f:
             created_cfg = json.load(f)
-        assert created_cfg["$schema"] == "https://raw.githubusercontent.com/Mopsgamer/spacelint/main/configuration_schema.json"
+        assert created_cfg["$schema"] == "./spacelint.schema.json"
         assert created_cfg["categories"]["correctness"] == "warn"
         assert created_cfg["rules"]["no-trailing-spaces"] == "warn"
+        with open(init_schema_path, "r", encoding="utf-8") as f:
+            created_schema = json.load(f)
+        assert created_schema == schema
 
-        # 4. Running --init again when .spacelintrc.json already exists
+        # 4. Running --init again when .config/spacelint.json already exists
         proc2 = subprocess.run(
             [SPACELINT_BIN, "--init"],
             cwd=td,
@@ -982,12 +990,12 @@ def test_init_command_and_schema():
         assert proc2.returncode == 0
         assert "already exists" in proc2.stdout
 
-        # 5. Linting using created .spacelintrc.json
+        # 5. Linting using created .config/spacelint.json
         test_file = os.path.join(td, "sample.js")
         with open(test_file, "w", newline="") as f:
             f.write("var x = 10;   \n")
         proc3 = subprocess.run(
-            [SPACELINT_BIN, "-c", ".spacelintrc.json", "sample.js"],
+            [SPACELINT_BIN, "sample.js"],
             cwd=td,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -997,6 +1005,36 @@ def test_init_command_and_schema():
         assert "no-trailing-spaces" in proc3.stdout
 
     print("  --init command and configuration schema tests passed!")
+
+def test_dot_config_discovery_and_priority():
+    print("Testing .config discovery and priority...")
+    with tempfile.TemporaryDirectory() as td:
+        sample = os.path.join(td, "sample.js")
+        with open(sample, "w", newline="") as f:
+            f.write("const x = 1;   \n")
+
+        root_cfg = os.path.join(td, ".spacelintrc.json")
+        with open(root_cfg, "w", encoding="utf-8") as f:
+            json.dump({"rules": {"no-trailing-spaces": "error"}}, f)
+
+        dot_cfg_dir = os.path.join(td, ".config")
+        os.makedirs(dot_cfg_dir)
+        dot_cfg = os.path.join(dot_cfg_dir, "spacelint.json")
+        with open(dot_cfg, "w", encoding="utf-8") as f:
+            json.dump({"rules": {"no-trailing-spaces": "off"}}, f)
+
+        # .config config wins when both config files exist.
+        code, out, err = run_cmd([SPACELINT_BIN, "-f", "agent", sample], cwd=td)
+        assert code == 0, f".config config should win: {err}"
+        assert out == "", f".config config should turn off the rule: {out!r}"
+
+        # Fall back to .spacelintrc.json when .config config is missing.
+        os.remove(dot_cfg)
+        code, out, err = run_cmd([SPACELINT_BIN, "-f", "agent", sample], cwd=td)
+        assert code == 1, f"root config should be used as fallback: {err}"
+        assert "no-trailing-spaces" in out
+
+    print("  .config discovery and priority tests passed!")
 
 def test_tty_and_color_detection():
     print("Testing TTY detection, NO_COLOR, and --no-color...")
@@ -1104,6 +1142,7 @@ def main():
     test_files_and_timings_commands()
     test_limiters_max_warnings_and_problems()
     test_init_command_and_schema()
+    test_dot_config_discovery_and_priority()
     print("\nALL SPACELINT TESTS PASSED SUCCESSFULLY!")
 
 if __name__ == "__main__":

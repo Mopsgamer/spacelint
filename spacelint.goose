@@ -1252,7 +1252,7 @@ fn print_help() {
         c_bold(), c_cyan(), "Options:", c_reset(), "\n",
         "  ", c_bold(), "-h, --help", c_reset(), "               Print help information\n",
         "  ", c_bold(), "-v, -V, --version", c_reset(), "        Print version information\n",
-        "      ", c_bold(), "--init", c_reset(), "               Create a configuration file (.spacelintrc.json)\n",
+        "      ", c_bold(), "--init", c_reset(), "               Create a configuration file (.config/spacelint.json)\n",
         "      ", c_bold(), "--rules", c_reset(), "              List all the rules that are currently registered\n",
         "      ", c_bold(), "--fix", c_reset(), "                Automatically fix whitespace issues\n",
         "  ", c_bold(), "-i, --interactive", c_reset(), "        Prompt to apply fix for each issue\n",
@@ -1278,7 +1278,7 @@ fn print_help() {
         "  spacelint -A all -D indent -W no-mixed-spaces-and-tabs\n",
         "  spacelint -C indent=warn -C no-trailing-spaces=error\n",
         "  spacelint -C 'indent=[\"error\", 2]'\n",
-        "  spacelint -c .spacelintrc.json src/\n",
+        "  spacelint -c .config/spacelint.json src/\n",
         "  cat file.js | spacelint -\n",
         "  cat file.js | spacelint --fix - > fixed.js\n\n"
     );
@@ -1304,17 +1304,30 @@ fn print_version() {
 }
 
 fn run_init() {
-    let config_filename = ".spacelintrc.json";
+    let config_dir = ".config";
+    let config_filename = ".config/spacelint.json";
+    let schema_filename = ".config/spacelint.schema.json";
     var existing: u8[>..] = [];
     if read_file(config_filename, existing) {
-        write_stdout("Configuration file .spacelintrc.json already exists.\n");
+        write_stdout("Configuration file .config/spacelint.json already exists.\n");
         return;
+    }
+
+    if !make_dir(config_dir) {
+        write_stderr("Error: Failed to create .config directory\n");
+        exit(1);
+    }
+
+    let embedded_schema: const u8[:] = embed_file("configuration_schema.json");
+    if !write_file(schema_filename, embedded_schema) {
+        write_stderr("Error: Failed to create .config/spacelint.schema.json\n");
+        exit(1);
     }
 
     var content: u8[>..] = [];
     format(content,
         "{\n",
-        "  \"$schema\": \"https://raw.githubusercontent.com/Mopsgamer/spacelint/main/configuration_schema.json\",\n",
+        "  \"$schema\": \"./spacelint.schema.json\",\n",
         "  \"categories\": {\n",
         "    \"correctness\": \"warn\",\n",
         "    \"style\": \"warn\"\n",
@@ -1330,9 +1343,9 @@ fn run_init() {
     );
 
     if write_file(config_filename, content) {
-        write_stdout("Created .spacelintrc.json\n");
+        write_stdout("Created .config/spacelint.json\n");
     } else {
-        write_stderr("Error: Failed to create .spacelintrc.json\n");
+        write_stderr("Error: Failed to create .config/spacelint.json\n");
         exit(1);
     }
 }

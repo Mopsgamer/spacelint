@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added dot-config support: `--init` creates `.config/spacelint.json` and `.config/spacelint.schema.json` from the embedded schema, and `.config/spacelint.json` is auto-loaded with priority over `.spacelintrc.json`.
+
 ## [0.3.1] - 2026-12-13
 
 ### Changed
