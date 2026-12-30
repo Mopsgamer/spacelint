@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Directory scanning now uses parallel workers to read and scan files faster. File reading and directory listing use a small native helper, and the main thread walks directories while workers scan queued files.
 - Directory scans now skip reading empty files and avoid copying their paths, reuse precomputed scan tables, and use larger work chunks. On Windows, directory listing uses direct NT queries with plain find fallbacks, file reads open relative to the scan root through NT calls with standard fallbacks, and path conversion has a fast path for ASCII paths.
 - Line scanning now adapts its run probe to file density and skips false `*` and `\` stops in plain code, speeding up sparse and ordinary source files.
+- Builds now use Goose v2026.8.
 
 ## [0.4.0] - 2026-12-29
 
