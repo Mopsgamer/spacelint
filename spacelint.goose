@@ -24,6 +24,9 @@ let SCAN_LUA_LONG: i64 = 128;
 
 // Plain-run length before the scanner calls the vector byte-set search.
 let SCAN_RUN_STEP: i64 = 32;
+// Sparse files switch to the vector search sooner, where plain runs are long.
+let SCAN_SPARSE_RUN_STEP: i64 = 4;
+let SCAN_DENSITY_SAMPLE: i64 = 4096;
 let SCAN_CHUNK_ENTRIES: i32 = 8;
 
 // Timing samples every N lines on files larger than this byte count.
@@ -284,6 +287,25 @@ fn lang_profile(language: Lang) -> LangProfile {
         json_file: language == Lang.JSON,
         brace_nesting: uses_brace_nesting_indent(language)
     };
+}
+
+// Normal-state bytes for the fast brace scanner. Unlike the generic table it
+// omits '*' and '\\', because the comment and quote loops handle those bytes
+// themselves and they do not change state in plain code.
+fn build_fast_brace_scan_table() -> bool[256] {
+    var table: bool[256] = [false; 256];
+    mark_byte(table, '/');
+    mark_byte(table, '"');
+    mark_byte(table, '\'');
+    mark_byte(table, '`');
+    mark_byte(table, '{');
+    mark_byte(table, '}');
+    mark_byte(table, '(');
+    mark_byte(table, ')');
+    mark_byte(table, '[');
+    mark_byte(table, ']');
+    mark_byte(table, '\n');
+    return table;
 }
 
 // Bytes that can change brace depth, quote state, or block comment state.
@@ -1552,6 +1574,16 @@ simd fn process_fast_brace(
     let sq_nl = scan_sets.sq_nl;
     let bt_nl = scan_sets.bt_nl;
 
+    // Pick a run probe from the file's special-byte density: dense code keeps
+    // the scalar loop, sparse text reaches the vector search earlier.
+    let sample_len = min(text.len, SCAN_DENSITY_SAMPLE);
+    var sample_specials: i64 = 0;
+    for si in sample_len {
+        if scan_bytes[text[si]] { sample_specials += 1; }
+    }
+    let sparse_scan = sample_specials * 10 <= sample_len;
+    let scan_step: i64 = if sparse_scan { SCAN_SPARSE_RUN_STEP } else { SCAN_RUN_STEP };
+
     var in_block_comment = false;
     var quote: u8 = 0;
     var brace_depth: i32 = 0;
@@ -1601,7 +1633,7 @@ simd fn process_fast_brace(
             while idx < text.len {
                 if in_comment {
                     loop {
-                        let stop = min(idx + SCAN_RUN_STEP, text.len);
+                        let stop = min(idx + scan_step, text.len);
                         var closed = false;
                         while idx < stop {
                             let b = text[idx];
@@ -1672,16 +1704,28 @@ simd fn process_fast_brace(
                     continue;
                 }
 
-                let stop = min(idx + SCAN_RUN_STEP, text.len);
                 var special = false;
                 var c: u8 = 0;
-                while idx < stop {
-                    c = text[idx];
-                    if scan_bytes[c] {
-                        special = true;
-                        break;
+                if sparse_scan {
+                    let stop = min(idx + SCAN_SPARSE_RUN_STEP, text.len);
+                    while idx < stop {
+                        c = text[idx];
+                        if scan_bytes[c] {
+                            special = true;
+                            break;
+                        }
+                        idx++;
                     }
-                    idx++;
+                } else {
+                    let stop = min(idx + SCAN_RUN_STEP, text.len);
+                    while idx < stop {
+                        c = text[idx];
+                        if scan_bytes[c] {
+                            special = true;
+                            break;
+                        }
+                        idx++;
+                    }
                 }
                 if !special && idx < text.len {
                     let k = find_any(text[idx..], scan_set);
@@ -1900,11 +1944,13 @@ simd fn process_buffer_with_rules(
     // block-indent checks are off. JSON has its own depth-based rule and must
     // stay on the generic path when that rule is active.
     if fast_c_brace && !json_indent_enabled {
+        let fast_brace_scan_bytes = build_fast_brace_scan_table();
+        let fast_brace_scan_set = byte_set(fast_brace_scan_bytes);
         return process_fast_brace(
             text, fix, emit_diags, rules, out_fixed, out_diags,
             brace_indent_enabled, indent_disabled, target_indent_spaces, indent_step,
             (brace_line_flags & SCAN_BACKTICK) != 0,
-            indent_scan_bytes, fast_scan_set, scan_sets,
+            fast_brace_scan_bytes, fast_brace_scan_set, scan_sets,
             timings, collect_timings, fix_masks, record_line_starts, out_line_starts
         );
     }
