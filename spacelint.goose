@@ -27,11 +27,13 @@ let SCAN_RUN_STEP: i64 = 32;
 // Sparse files switch to the vector search sooner, where plain runs are long.
 let SCAN_SPARSE_RUN_STEP: i64 = 4;
 let SCAN_DENSITY_SAMPLE: i64 = 4096;
-let SCAN_CHUNK_ENTRIES: i32 = 8;
+let SCAN_CHUNK_ENTRIES: i32 = 32;
 
 // Native directory listing and file reading from native/io.h.
 extern fn spacelint_read_file(path: const u8[:], out: u8[>..]&) -> bool = "spacelint_read_file";
 extern fn spacelint_list_dir(path: const u8[:], out: u8[>..]&) -> bool = "spacelint_list_dir";
+extern fn spacelint_set_scan_root(path: const u8[:]) -> bool = "spacelint_set_scan_root";
+extern fn spacelint_clear_scan_root() -> bool = "spacelint_clear_scan_root";
 
 // Timing samples every N lines on files larger than this byte count.
 let TIMING_SAMPLE_BYTES: i64 = 65536;
@@ -852,6 +854,9 @@ fn two_byte_set(a: u8, b: u8) -> ByteSet {
     return byte_set(m);
 }
 
+let FAST_BRACE_SCAN_TABLE: bool[256] = build_fast_brace_scan_table();
+let FAST_BRACE_SCAN_SET: ByteSet = byte_set(FAST_BRACE_SCAN_TABLE);
+
 fn build_scan_sets() -> ScanSets {
     return ScanSets {
         newline: single_byte_set('\n'),
@@ -861,6 +866,8 @@ fn build_scan_sets() -> ScanSets {
         star_nl: two_byte_set('*', '\n')
     };
 }
+
+let FIXED_SCAN_SETS: ScanSets = build_scan_sets();
 
 // Fast line scanner for C-style brace languages (no PHP/Rust/triple-quote
 // flags). It walks short runs byte by byte, and switches to the runtime's
@@ -1572,12 +1579,6 @@ simd fn process_fast_brace(
     record_line_starts: bool,
     out_line_starts: i32[>..]&
 ) -> bool {
-    let newline_set = scan_sets.newline;
-    let star_nl = scan_sets.star_nl;
-    let dq_nl = scan_sets.dq_nl;
-    let sq_nl = scan_sets.sq_nl;
-    let bt_nl = scan_sets.bt_nl;
-
     // Pick a run probe from the file's special-byte density: dense code keeps
     // the scalar loop, sparse text reaches the vector search earlier.
     let sample_len = min(text.len, SCAN_DENSITY_SAMPLE);
@@ -1626,7 +1627,7 @@ simd fn process_fast_brace(
         var line_limit: i64 = lead_end;
         if is_preprocessor_line {
             prefix_closers = 0;
-            let k = find_any(text[lead_end..], newline_set);
+            let k = find_any(text[lead_end..], scan_sets.newline);
             line_limit = if k < 0 { text.len } else { lead_end + k };
         } else {
             var idx = lead_end;
@@ -1653,7 +1654,7 @@ simd fn process_fast_brace(
                         if closed { break; }
                         if idx >= text.len || text[idx] == '\n' { break; }
                         if idx >= stop {
-                            let k = find_any(text[idx..], star_nl);
+                            let k = find_any(text[idx..], scan_sets.star_nl);
                             if k < 0 {
                                 idx = text.len;
                                 break;
@@ -1691,11 +1692,11 @@ simd fn process_fast_brace(
                         if idx >= text.len || text[idx] == '\n' { break; }
                         if idx >= stop {
                             let k = if q == '"' {
-                                find_any(text[idx..], dq_nl)
+                                find_any(text[idx..], scan_sets.dq_nl)
                             } else if q == '\'' {
-                                find_any(text[idx..], sq_nl)
+                                find_any(text[idx..], scan_sets.sq_nl)
                             } else {
-                                find_any(text[idx..], bt_nl)
+                                find_any(text[idx..], scan_sets.bt_nl)
                             };
                             if k < 0 {
                                 idx = text.len;
@@ -1749,7 +1750,7 @@ simd fn process_fast_brace(
                         continue;
                     }
                     if idx + 1 < text.len && text[idx + 1] == '/' {
-                        let nk = find_any(text[idx + 2..], newline_set);
+                        let nk = find_any(text[idx + 2..], scan_sets.newline);
                         idx = if nk < 0 { text.len } else { idx + 2 + nk };
                         break;
                     }
@@ -1908,9 +1909,6 @@ simd fn process_buffer_with_rules(
     }
 
     let profile = lang_profile(language);
-    let indent_scan_bytes = build_indent_scan_table(profile.php_hack, profile.multiline == MultiStrStyle.RustRaw);
-    let fast_scan_set = byte_set(indent_scan_bytes);
-    let scan_sets = build_scan_sets();
     let json_indent_enabled = rules.indent_blocks && !indent_disabled && profile.json_file;
     let brace_indent_enabled = rules.indent_blocks && !indent_disabled &&
         !profile.json_file && profile.brace_nesting;
@@ -1948,18 +1946,18 @@ simd fn process_buffer_with_rules(
     // block-indent checks are off. JSON has its own depth-based rule and must
     // stay on the generic path when that rule is active.
     if fast_c_brace && !json_indent_enabled {
-        let fast_brace_scan_bytes = build_fast_brace_scan_table();
-        let fast_brace_scan_set = byte_set(fast_brace_scan_bytes);
         return process_fast_brace(
             text, fix, emit_diags, rules, out_fixed, out_diags,
             brace_indent_enabled, indent_disabled, target_indent_spaces, indent_step,
             (brace_line_flags & SCAN_BACKTICK) != 0,
-            fast_brace_scan_bytes, fast_brace_scan_set, scan_sets,
+            FAST_BRACE_SCAN_TABLE, FAST_BRACE_SCAN_SET, FIXED_SCAN_SETS,
             timings, collect_timings, fix_masks, record_line_starts, out_line_starts
         );
     }
 
-    // Only the generic path needs the plain-run skip tables.
+    // Only the generic path needs these scan tables.
+    let indent_scan_bytes = build_indent_scan_table(profile.php_hack, profile.multiline == MultiStrStyle.RustRaw);
+    let fast_scan_set = byte_set(indent_scan_bytes);
     let generic_scan_bytes = build_generic_start_table(profile);
     let generic_scan_set = byte_set(generic_scan_bytes);
 
@@ -1999,7 +1997,7 @@ simd fn process_buffer_with_rules(
 
         if brace_indent_enabled {
             if fast_c_brace {
-                line_limit = scan_c_brace_line(text, line_start, scan_state, indent_scan_bytes, fast_scan_set, brace_line_flags, scan_sets);
+                line_limit = scan_c_brace_line(text, line_start, scan_state, indent_scan_bytes, fast_scan_set, brace_line_flags, FIXED_SCAN_SETS);
             } else {
                 line_limit = scan_brace_line(text, line_start, scan_state, indent_scan_bytes, brace_line_flags);
             }
@@ -2014,7 +2012,7 @@ simd fn process_buffer_with_rules(
             lead_idx = scan_state.lead_idx;
             prefix_closers = scan_state.prefix_closers;
         } else if json_indent_enabled {
-            line_limit = scan_json_line(text, line_start, scan_state, indent_scan_bytes, fast_scan_set, scan_sets);
+            line_limit = scan_json_line(text, line_start, scan_state, indent_scan_bytes, fast_scan_set, FIXED_SCAN_SETS);
             line_is_in_multiline_str = scan_state.line_is_in_multiline_str;
             line_is_in_block_comment = scan_state.line_is_in_block_comment;
             json_depth_before_line = scan_state.before_json_depth;
@@ -3000,6 +2998,7 @@ fn run_directory_scan(cfg: const Config&, dir_path: const u8[:], agent_groups: A
     if is_git_path(dir_path) {
         return totals;
     }
+    spacelint_set_scan_root(dir_path);
 
     let summarize_agent = match cfg.format {
         Agent => !cfg.fix,
@@ -3022,6 +3021,7 @@ fn run_directory_scan(cfg: const Config&, dir_path: const u8[:], agent_groups: A
     var rules_list: FileRules[..32] = [];
     var chunk_entries: i32 = 0;
     var entries: u8[>..] = [];
+    var empty_files: i32 = 0;
 
     // Walk directories on the main thread with the native helper and queue
     // file chunks as soon as they are known. Workers read and scan those
@@ -3036,6 +3036,10 @@ fn run_directory_scan(cfg: const Config&, dir_path: const u8[:], agent_groups: A
                 while p < entries.len {
                     let kind = entries[p];
                     p++;
+                    if kind == 2 {
+                        empty_files++;
+                        continue;
+                    }
                     let start = p;
                     while p < entries.len && entries[p] != 0 { p++; }
                     let full_path = entries[start..p];
@@ -3153,6 +3157,8 @@ fn run_directory_scan(cfg: const Config&, dir_path: const u8[:], agent_groups: A
     for id in ids {
         thread_wait(id);
     }
+    spacelint_clear_scan_root();
+    totals.processed += empty_files;
     return totals;
 }
 
