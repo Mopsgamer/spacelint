@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Directory scanning now uses parallel workers to read and scan files faster.
+- Directory scanning now uses parallel workers to read and scan files faster. File reading and directory listing use a small native helper, and the main thread walks directories while workers scan queued files.
 - Line scanning now adapts its run probe to file density and skips false `*` and `\` stops in plain code, speeding up sparse and ordinary source files.
 
 ## [0.4.0] - 2026-12-29

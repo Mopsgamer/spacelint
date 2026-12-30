@@ -29,6 +29,10 @@ let SCAN_SPARSE_RUN_STEP: i64 = 4;
 let SCAN_DENSITY_SAMPLE: i64 = 4096;
 let SCAN_CHUNK_ENTRIES: i32 = 8;
 
+// Native directory listing and file reading from native/io.h.
+extern fn spacelint_read_file(path: const u8[:], out: u8[>..]&) -> bool = "spacelint_read_file";
+extern fn spacelint_list_dir(path: const u8[:], out: u8[>..]&) -> bool = "spacelint_list_dir";
+
 // Timing samples every N lines on files larger than this byte count.
 let TIMING_SAMPLE_BYTES: i64 = 65536;
 let TIMING_SAMPLE_PERIOD: i32 = 4;
@@ -2613,7 +2617,7 @@ thread_fn lint_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
             let file_rules = job.rules[k];
 
             file_bytes.clear();
-            if !read_file(path, file_bytes) {
+            if !spacelint_read_file(path, file_bytes) {
                 read_errors++;
                 error_output.append("Error: cannot read file ");
                 error_output.append(path);
@@ -2884,7 +2888,7 @@ fn collect_dir(dir_path: const u8[:], out: PathBuf[>..]&) {
 // lint/fix them. Reading a directory fails, so only entries that fail to read
 // need an is_dir check; every regular file is read exactly once.
 struct ScanJob {
-    kind: i32, // 0 list directory, 1 process entry chunk, -1 exit
+    kind: i32, // 1 process entry chunk, -1 exit
     idx: i32,
     count: i32,
     paths: u8[],
@@ -2892,7 +2896,6 @@ struct ScanJob {
 }
 
 struct ScanResult {
-    kind: i32,
     idx: i32,
     processed: i32,
     warnings: i32,
@@ -2900,7 +2903,6 @@ struct ScanResult {
     read_errors: i32,
     output: u8[],
     error_output: u8[],
-    dirs: u8[],
     timings: RuleTimings
 }
 
@@ -2920,27 +2922,8 @@ thread_fn scan_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
         let job = qget<ScanJob>();
         guard job.kind >= 0 else { break; }
 
-        if job.kind == 0 {
-            var entries: u8[>..] = [];
-            list_dir(job.paths, entries);
-            qput(ScanResult {
-                    kind: 0,
-                    idx: job.idx,
-                    processed: 0,
-                    warnings: 0,
-                    errors: 0,
-                    read_errors: 0,
-                    output: copy(entries),
-                    error_output: [],
-                    dirs: [],
-                    timings: zero_rule_timings()
-            });
-            continue;
-        }
-
         var out: u8[>..] = [];
         var error_output: u8[>..] = [];
-        var dirs_out: u8[>..] = [];
         var batch_timings = zero_rule_timings();
         var processed: i32 = 0;
         var warnings: i32 = 0;
@@ -2956,16 +2939,11 @@ thread_fn scan_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
             let file_rules = job.rules[k];
 
             file_bytes.clear();
-            if !read_file(path, file_bytes) {
-                if is_dir(path) {
-                    dirs_out.append(path);
-                    dirs_out.push(0);
-                } else {
-                    read_errors++;
-                    error_output.append("Error: cannot read file ");
-                    error_output.append(path);
-                    error_output.push('\n');
-                }
+            if !spacelint_read_file(path, file_bytes) {
+                read_errors++;
+                error_output.append("Error: cannot read file ");
+                error_output.append(path);
+                error_output.push('\n');
                 k++;
                 continue;
             }
@@ -3005,7 +2983,6 @@ thread_fn scan_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
         }
 
         qput(ScanResult {
-                kind: 1,
                 idx: job.idx,
                 processed: processed,
                 warnings: warnings,
@@ -3013,7 +2990,6 @@ thread_fn scan_worker(fix: bool, fmt: FormatOption, summarize_agent: bool, colle
                 read_errors: read_errors,
                 output: copy(out),
                 error_output: copy(error_output),
-                dirs: copy(dirs_out),
                 timings: batch_timings
         });
     }
@@ -3041,166 +3017,138 @@ fn run_directory_scan(cfg: const Config&, dir_path: const u8[:], agent_groups: A
     initial_dir.bytes.append(dir_path);
     level.push(initial_dir);
 
-    while level.len > 0 {
-        for i in level.len {
-            qput(ScanJob { kind: 0, idx: i as! i32, count: 0, paths: copy(level[i].bytes), rules: [] });
-        }
-        var list_offsets: i64[>..] = [];
-        list_offsets.resize(level.len, 0);
-        var list_lengths: i64[>..] = [];
-        list_lengths.resize(level.len, 0);
-        var list_data: u8[>..] = [];
-        for done in level.len {
-            let r = qget<ScanResult>();
-            let idx = r.idx as! i64;
-            list_offsets[idx] = list_data.len;
-            list_lengths[idx] = r.output.len;
-            list_data.append(r.output);
-        }
+    var chunk_count: i32 = 0;
+    var paths_blob: u8[>..] = [];
+    var rules_list: FileRules[..32] = [];
+    var chunk_entries: i32 = 0;
+    var entries: u8[>..] = [];
 
-        var chunk_count: i32 = 0;
-        var paths_blob: u8[>..] = [];
-        var rules_list: FileRules[..32] = [];
-        var chunk_entries: i32 = 0;
+    // Walk directories on the main thread with the native helper and queue
+    // file chunks as soon as they are known. Workers read and scan those
+    // chunks while the main thread keeps walking the next directories.
+    while level.len > 0 {
+        var next_level: PathBuf[>..] = [];
         var i: i64 = 0;
         while i < level.len {
-            let cur_dir = level[i].bytes;
-            let entries = list_data[list_offsets[i]..list_offsets[i] + list_lengths[i]];
-            var p: i64 = 0;
-            while p < entries.len {
-                let start = p;
-                while p < entries.len && entries[p] != '\n' && entries[p] != '\r' { p++; }
-                if p > start {
-                    let entry_name = entries[start..p];
-                    let full_path = join_path(cur_dir, entry_name);
-                    paths_blob.append(full_path.bytes);
-                    paths_blob.push(0);
-                    rules_list.push(resolve_file_rules(cfg.rules_cfg, full_path.bytes));
-                    chunk_entries++;
-                    if chunk_entries >= SCAN_CHUNK_ENTRIES {
-                        qput(ScanJob {
-                                kind: 1,
-                                idx: chunk_count,
-                                count: chunk_entries,
-                                paths: copy(paths_blob),
-                                rules: rules_list
-                        });
-                        chunk_count++;
-                        paths_blob.clear();
-                        rules_list.clear();
-                        chunk_entries = 0;
+            entries.clear();
+            if spacelint_list_dir(level[i].bytes, entries) {
+                var p: i64 = 0;
+                while p < entries.len {
+                    let kind = entries[p];
+                    p++;
+                    let start = p;
+                    while p < entries.len && entries[p] != 0 { p++; }
+                    let full_path = entries[start..p];
+                    if p < entries.len { p++; }
+                    if full_path.len == 0 { continue; }
+                    if kind == 1 {
+                        if !is_git_path(full_path) {
+                            var entry = PathBuf { bytes: [] };
+                            entry.bytes.append(full_path);
+                            next_level.push(entry);
+                        }
+                    } else {
+                        paths_blob.append(full_path);
+                        paths_blob.push(0);
+                        rules_list.push(resolve_file_rules(cfg.rules_cfg, full_path));
+                        chunk_entries++;
+                        if chunk_entries >= SCAN_CHUNK_ENTRIES {
+                            qput(ScanJob {
+                                    kind: 1,
+                                    idx: chunk_count,
+                                    count: chunk_entries,
+                                    paths: copy(paths_blob),
+                                    rules: rules_list
+                            });
+                            chunk_count++;
+                            paths_blob.clear();
+                            rules_list.clear();
+                            chunk_entries = 0;
+                        }
                     }
                 }
-                while p < entries.len && (entries[p] == '\n' || entries[p] == '\r') { p++; }
             }
             i++;
         }
-        if chunk_entries > 0 {
-            qput(ScanJob {
-                    kind: 1,
-                    idx: chunk_count,
-                    count: chunk_entries,
-                    paths: copy(paths_blob),
-                    rules: rules_list
-            });
-            chunk_count++;
-        }
-
-        let n_chunks = chunk_count as! i64;
-        var order: i64[>..] = [];
-        order.resize(n_chunks, 0);
-        var lengths: i64[>..] = [];
-        lengths.resize(n_chunks, 0);
-        var error_order: i64[>..] = [];
-        error_order.resize(n_chunks, 0);
-        var error_lengths: i64[>..] = [];
-        error_lengths.resize(n_chunks, 0);
-        var dir_order: i64[>..] = [];
-        dir_order.resize(n_chunks, 0);
-        var dir_lengths: i64[>..] = [];
-        dir_lengths.resize(n_chunks, 0);
-        var processed_by_chunk: i32[>..] = [];
-        processed_by_chunk.resize(n_chunks, 0);
-        var warnings_by_chunk: i32[>..] = [];
-        warnings_by_chunk.resize(n_chunks, 0);
-        var errors_by_chunk: i32[>..] = [];
-        errors_by_chunk.resize(n_chunks, 0);
-        var read_errors_by_chunk: i32[>..] = [];
-        read_errors_by_chunk.resize(n_chunks, 0);
-        var outputs: u8[>..] = [];
-        var error_outputs: u8[>..] = [];
-        var dirs_data: u8[>..] = [];
-        for done in n_chunks {
-            let r = qget<ScanResult>();
-            let idx = r.idx as! i64;
-            order[idx] = outputs.len;
-            lengths[idx] = r.output.len;
-            outputs.append(r.output);
-            error_order[idx] = error_outputs.len;
-            error_lengths[idx] = r.error_output.len;
-            error_outputs.append(r.error_output);
-            dir_order[idx] = dirs_data.len;
-            dir_lengths[idx] = r.dirs.len;
-            dirs_data.append(r.dirs);
-            processed_by_chunk[idx] = r.processed;
-            warnings_by_chunk[idx] = r.warnings;
-            errors_by_chunk[idx] = r.errors;
-            read_errors_by_chunk[idx] = r.read_errors;
-            if cfg.cmd == SubCommand.Timings {
-                add_rule_timings(totals.timings, r.timings);
-            }
-        }
-
-        var next_level: PathBuf[>..] = [];
-        for idx in n_chunks {
-            let err_len = error_lengths[idx];
-            if err_len > 0 {
-                let err_off = error_order[idx];
-                write_stderr(error_outputs[err_off..err_off + err_len]);
-            }
-            totals.processed += processed_by_chunk[idx];
-            totals.warnings += warnings_by_chunk[idx];
-            totals.errors += errors_by_chunk[idx] + read_errors_by_chunk[idx];
-            if !cfg.fix {
-                let out_len = lengths[idx];
-                if out_len > 0 {
-                    let off = order[idx];
-                    if summarize_agent {
-                        let records = outputs[off..off + out_len];
-                        merge_serialized_agent_issues(agent_groups, records);
-                        agent_records.append(records);
-                    } else {
-                        write_stdout(outputs[off..off + out_len]);
-                    }
-                }
-            }
-            let dlen = dir_lengths[idx];
-            if dlen > 0 {
-                let doff = dir_order[idx];
-                let data = dirs_data[doff..doff + dlen];
-                var dp: i64 = 0;
-                while dp < data.len {
-                    let start = dp;
-                    while dp < data.len && data[dp] != 0 { dp++; }
-                    let child = data[start..dp];
-                    if dp < data.len { dp++; }
-                    if !is_git_path(child) {
-                        var entry = PathBuf { bytes: [] };
-                        entry.bytes.append(child);
-                        next_level.push(entry);
-                    }
-                }
-            }
-        }
-
         level.clear();
         for entry in next_level {
             level.push(entry);
         }
     }
+    if chunk_entries > 0 {
+        qput(ScanJob {
+                kind: 1,
+                idx: chunk_count,
+                count: chunk_entries,
+                paths: copy(paths_blob),
+                rules: rules_list
+        });
+        chunk_count++;
+    }
 
     for i in n_workers {
         qput(ScanJob { kind: -1, idx: 0, count: 0, paths: [], rules: [] });
+    }
+
+    let n_chunks = chunk_count as! i64;
+    var order: i64[>..] = [];
+    order.resize(n_chunks, 0);
+    var lengths: i64[>..] = [];
+    lengths.resize(n_chunks, 0);
+    var error_order: i64[>..] = [];
+    error_order.resize(n_chunks, 0);
+    var error_lengths: i64[>..] = [];
+    error_lengths.resize(n_chunks, 0);
+    var processed_by_chunk: i32[>..] = [];
+    processed_by_chunk.resize(n_chunks, 0);
+    var warnings_by_chunk: i32[>..] = [];
+    warnings_by_chunk.resize(n_chunks, 0);
+    var errors_by_chunk: i32[>..] = [];
+    errors_by_chunk.resize(n_chunks, 0);
+    var read_errors_by_chunk: i32[>..] = [];
+    read_errors_by_chunk.resize(n_chunks, 0);
+    var outputs: u8[>..] = [];
+    var error_outputs: u8[>..] = [];
+    for done in n_chunks {
+        let r = qget<ScanResult>();
+        let idx = r.idx as! i64;
+        order[idx] = outputs.len;
+        lengths[idx] = r.output.len;
+        outputs.append(r.output);
+        error_order[idx] = error_outputs.len;
+        error_lengths[idx] = r.error_output.len;
+        error_outputs.append(r.error_output);
+        processed_by_chunk[idx] = r.processed;
+        warnings_by_chunk[idx] = r.warnings;
+        errors_by_chunk[idx] = r.errors;
+        read_errors_by_chunk[idx] = r.read_errors;
+        if cfg.cmd == SubCommand.Timings {
+            add_rule_timings(totals.timings, r.timings);
+        }
+    }
+
+    for idx in n_chunks {
+        let err_len = error_lengths[idx];
+        if err_len > 0 {
+            let err_off = error_order[idx];
+            write_stderr(error_outputs[err_off..err_off + err_len]);
+        }
+        totals.processed += processed_by_chunk[idx];
+        totals.warnings += warnings_by_chunk[idx];
+        totals.errors += errors_by_chunk[idx] + read_errors_by_chunk[idx];
+        if !cfg.fix {
+            let out_len = lengths[idx];
+            if out_len > 0 {
+                let off = order[idx];
+                if summarize_agent {
+                    let records = outputs[off..off + out_len];
+                    merge_serialized_agent_issues(agent_groups, records);
+                    agent_records.append(records);
+                } else {
+                    write_stdout(outputs[off..off + out_len]);
+                }
+            }
+        }
     }
     for id in ids {
         thread_wait(id);
@@ -3560,7 +3508,7 @@ fn main() {
         for entry in files_to_lint {
             let file_name = entry.bytes;
             file_bytes.clear();
-            if read_file(file_name, file_bytes) {
+            if spacelint_read_file(file_name, file_bytes) {
                 if !is_binary(file_bytes) {
                     listing.append(file_name);
                     listing.push('\n');
@@ -3719,7 +3667,7 @@ fn main() {
         for entry in files_to_lint {
             let file_name = entry.bytes;
             file_bytes.clear();
-            if !read_file(file_name, file_bytes) {
+            if !spacelint_read_file(file_name, file_bytes) {
                 write_stderr("Error: cannot read file ");
                 write_stderr(file_name);
                 write_stderr("\n");
