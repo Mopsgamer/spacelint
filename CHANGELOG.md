@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
 ### Changed
 
 - Directory scanning now uses parallel workers to read and scan files faster. File reading and directory listing use a small native helper, and the main thread walks directories while workers scan queued files.
