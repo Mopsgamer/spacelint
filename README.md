@@ -27,7 +27,7 @@ spacelint -A all -C 'indent=["error", 2]' . # disable all rules, enable only ind
   - `style`: `indent` (default: tabs).
 - **Configuration**: Use `-c` / `--config` for `.config/spacelint.json` with JSON Schema support and per-file overrides, or configure rules from the CLI with `-A`, `-W`, `-D`, and `-C`.
 - **Multiline awareness**: Handles block comments, JSDoc/TSDoc `*` alignment, and multiline strings or raw literals.
-- **Pipes**: Works with stdin and stdout, for example `cat file.js | spacelint --fix - > fixed.js`.
+- **Pipes**: Works with stdin and stdout, for example `cat file.js | spacelint --fix - > fixed.js`. Add an extension after `-` to set the language, for example `cat style.css | spacelint - css`.
 
 ## Supported Languages
 

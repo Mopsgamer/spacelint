@@ -3203,11 +3203,13 @@ fn print_help() {
         "  spacelint -C 'indent=[\"error\", 2]'\n",
         "  spacelint -c .config/spacelint.json src/\n",
         "  cat file.js | spacelint -\n",
+        "  cat file.js | spacelint - js\n",
         "  cat file.js | spacelint --fix - > fixed.js\n\n"
     );
     format(out,
         c_bold(), c_cyan(), "Stdin / Piping:", c_reset(), "\n",
         "  Pass \"", c_bold(), "-", c_reset(), "\" as path to read from standard input (e.g. ", c_dim(), "cat file | spacelint -", c_reset(), ").\n",
+        "  Add an extension after it to set the language, e.g. ", c_dim(), "spacelint - css", c_reset(), ".\n",
         "  Use with ", c_bold(), "--fix", c_reset(), " to write fixed output directly to stdout.\n\n",
         c_bold(), c_cyan(), "Supported file types:", c_reset(), "\n",
         "  ", c_dim(), "TypeScript, JavaScript, JSON, YAML, XML, PROPS, INI, TOML, C++, C, Rust, Zig, Markdown, MDX, Goose, Vlang, D, Lua, Assembly, AssemblyScript, Kotlin, Java, Dart, Odin, Python, Go, Ruby, Shell, PHP, Swift, C#, Scala, CSS, SQL, R, Julia, Perl, Elixir, Erlang, Haskell, Elm, PureScript, GraphQL, Dockerfile, Makefile, Nix, Terraform, Vue, Svelte, Astro, Fortran, Ada, Pascal, OCaml, Clojure, F#, Groovy, PowerShell, Solidity, Nim, Crystal, CMake, Protobuf, Shaders (GLSL, HLSL, WGSL, Metal, Cg, OpenCL, Godot), GameDev (GML, Wren, Squirrel, UnrealScript, QuakeC, Papyrus, GDScript), CSV, TSV, etc.", c_reset(), "\n"
@@ -3387,6 +3389,22 @@ fn run_interactive_file(
     return quit_interactive, warnings, errors;
 }
 
+// Second argument after "-" must look like a file extension, not a path.
+fn is_stdin_ext_arg(arg: const u8[:]) -> bool {
+    if arg.len == 0 || arg.len > 17 || arg == "-" {
+        return false;
+    }
+    var i = 0;
+    while i < arg.len {
+        let c = arg[i];
+        if c == '/' || c == '\\' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            return false;
+        }
+        i++;
+    }
+    return true;
+}
+
 fn main() {
     let start_time = clock_ns();
     let cfg = parse_cli_args();
@@ -3423,12 +3441,26 @@ fn main() {
         return;
     }
 
-    // Check if reading from stdin
+    // Check if reading from stdin: "-" or "- <ext>" (for example "-" "css").
     let is_stdin = cfg.files.len == 1 && cfg.files[0] == "-";
+    let is_stdin_ext = cfg.files.len == 2 && cfg.files[0] == "-" && is_stdin_ext_arg(cfg.files[1]);
 
-    if is_stdin {
+    if is_stdin || is_stdin_ext {
+        var stdin_path_buf: u8[>..] = [];
+        stdin_path_buf.append("<stdin>");
+        if is_stdin_ext {
+            var ext = cfg.files[1];
+            if ext.len > 0 && ext[0] == '.' {
+                ext = ext[1..];
+            }
+            stdin_path_buf.push('.');
+            stdin_path_buf.append(ext);
+        }
+        let stdin_path = stdin_path_buf;
+
         if cfg.cmd == SubCommand.Files {
-            write_stdout("<stdin>\n");
+            write_stdout(stdin_path);
+            write_stdout("\n");
             return;
         }
 
@@ -3438,20 +3470,20 @@ fn main() {
         var fixed_buf: u8[>..] = [];
         var diags: Diagnostic[>..] = [];
 
-        let stdin_rules = resolve_file_rules(cfg.rules_cfg, "<stdin>");
+        let stdin_rules = resolve_file_rules(cfg.rules_cfg, stdin_path);
         var rule_timings = zero_rule_timings();
         if cfg.cmd == SubCommand.Timings {
-            process_buffer_timed(input_bytes, "<stdin>", cfg.fix, stdin_rules, fixed_buf, diags, rule_timings);
+            process_buffer_timed(input_bytes, stdin_path, cfg.fix, stdin_rules, fixed_buf, diags, rule_timings);
             add_rule_timings(timing_totals, rule_timings);
         } else {
-            process_buffer(input_bytes, "<stdin>", cfg.fix, stdin_rules, fixed_buf, diags);
+            process_buffer(input_bytes, stdin_path, cfg.fix, stdin_rules, fixed_buf, diags);
         }
 
         if cfg.fix {
             write_stdout(fixed_buf);
         } else {
             var formatted: u8[>..] = [];
-            let warnings, errors = format_file_diagnostics(formatted, "<stdin>", "", diags, cfg.format);
+            let warnings, errors = format_file_diagnostics(formatted, stdin_path, "", diags, cfg.format);
             total_warnings += warnings;
             total_errors += errors;
             write_stdout(formatted);
